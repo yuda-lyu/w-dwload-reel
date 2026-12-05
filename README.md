@@ -11,6 +11,14 @@ A download tool for fb reel.
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-dwload-reel/global.html).
 
+## Breaking changes
+Applies to releases after `1.0.74`.
+
+* **No cookie is built into the package.** If Facebook requires a logged-in session for a reel, pass your own cookie header string as `opt.cookie` (for example from an environment variable; do not put it in source code or version control). It is attached only to page requests whose host is `facebook.com` or one of its subdomains — never to `fb.watch`, the video file URL or any other host. A given but invalid value (not a non-empty string of printable ASCII characters) is rejected before any request with `invalid opt.cookie: must be a non-empty string of printable ASCII characters`.
+* **`url` is checked strictly.** It must be an `https` URL whose host is `facebook.com` or `fb.watch` (or a subdomain of them), without user name or password. Anything else is rejected before any request with `invalid url: must be a https url of facebook.com or fb.watch`.
+* **Redirects of the page request are followed hop by hop** (up to 20). A redirect to a target that does not pass the same `url` check is rejected.
+* **`opt` must be a plain object** (`undefined` and `null` mean not given); otherwise the call is rejected with `invalid opt: must be a readable object`.
+
 ## Installation
 
 ### Using npm(ES6 module):
@@ -37,10 +45,11 @@ async function test() {
         console.log('prog', `${prog.toFixed(2)}%`, nn, na)
     }
 
-    //WDwloadReel
+    //WDwloadReel, cookie由呼叫端自行提供(例如讀環境變數), 勿寫入原始碼或版控
     await WDwloadReel(url, fp, {
         clean: true, //單一程序執行時, 事先清除之前暫存檔, 減少浪費硬碟空間
         funProg,
+        cookie: process.env.FB_COOKIE,
     })
 
     //len

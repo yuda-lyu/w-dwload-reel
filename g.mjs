@@ -15,10 +15,11 @@ async function test() {
         console.log('prog', `${prog.toFixed(2)}%`, nn, na)
     }
 
-    //WDwloadReel
+    //WDwloadReel, cookie由呼叫端自行提供(例如讀環境變數), 勿寫入原始碼或版控
     await WDwloadReel(url, fp, {
         clean: true, //單一程序執行時, 事先清除之前暫存檔, 減少浪費硬碟空間
         funProg,
+        cookie: process.env.FB_COOKIE,
     })
 
     //len
