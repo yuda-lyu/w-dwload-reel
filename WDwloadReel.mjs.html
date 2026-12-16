@@ -46,12 +46,11 @@
     <section>
         <article>
             <pre class="prettyprint source linenums"><code>import fs from 'fs'
-import path from 'path'
 import genPm from 'wsemi/src/genPm.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import cint from 'wsemi/src/cint.mjs'
-import chkPath from 'wsemi/src/chkPath.mjs'
+import fsChkFileTarget from 'wsemi/src/fsChkFileTarget.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
@@ -96,70 +95,21 @@ const toPageUrl = (v, base) => {
 const isCookie = (v) => isestr(v) &amp;&amp; v.trim() !== '' &amp;&amp; /^[\x20-\x7E]+$/.test(v)
 
 
-//queryValuesOf, 網址字串中全部查詢參數之值(無「=」者整段即值), 原字面與解析後字面兩種寫法皆取, '+'另取空白形; true、false、null不列(否則錯誤值中同字一併被取代)
-const queryValuesOf = (s) => {
-    let list = [s]
+//toQueryUrls, 網址字串(含相對網址)之查詢字串改掛虛擬主機, 供getDiagSecrets之urls以queryValues 'all'取全部查詢值(直接給原網址者整串網址亦列為秘密而整個遮掉); 原字面與解析後字面兩種寫法皆掛
+const toQueryUrls = (s) => {
+    let list = [s.split('#')[0]]
     try {
-        list.push(new URL(s).href)
+        list.push(new URL(s).search)
     }
     catch (err) {
         //解析不了者(相對網址等)只取原字面: 請求不會送出, 錯誤訊息只帶原字面
     }
-    let r = []
-    for (let u of list) {
-        let q = u.split('#')[0]
-        let i = q.indexOf('?')
-        if (i &lt; 0) {
-            continue
-        }
-        for (let part of q.slice(i + 1).split('&amp;')) {
-            let v = part.slice(part.indexOf('=') + 1)
-            if (!/^(?:true|false|null)$/i.test(v)) {
-                r.push(v, v.replace(/\+/g, ' '))
-            }
-        }
-    }
-    return r
+    return list.filter((q) => q.includes('?')).map((q) => `http://query.invalid/?${q.slice(q.indexOf('?') + 1)}`)
 }
 
 
 //cookieValuesOf, cookie標頭字串中各組之值(去前後空白與引號)
 const cookieValuesOf = (s) => s.split(';').map((p) => p.slice(p.indexOf('=') + 1).trim().replace(/^"|"$/g, ''))
-
-
-//entryOf, p所指之項目: 跟連結(stat); 懸空之連結與連結循環(stat失敗)回連結本身(lstat); 不存在或讀不到回null
-const entryOf = (p) => {
-    try {
-        return fs.statSync(p)
-    }
-    catch (err) {
-        //不存在、懸空連結、連結循環或讀不到, 改看連結本身
-    }
-    try {
-        return fs.lstatSync(p)
-    }
-    catch (err) {
-        return null
-    }
-}
-
-
-//chkFpPlace, fp之落點檢查(帳本R-FP-01): 既存者須為一般檔; 不存在者其最近之既存上層須為資料夾. 回傳訊息, 可寫者回''
-const chkFpPlace = (fp) => {
-    let entry = entryOf(fp)
-    if (entry !== null) {
-        return entry.isFile() ? '' : 'invalid fp: must be a file or not exist'
-    }
-    for (let d = path.dirname(fp); ; d = path.dirname(d)) {
-        entry = entryOf(d)
-        if (entry !== null &amp;&amp; entry.isDirectory()) {
-            return ''
-        }
-        if (entry !== null || path.dirname(d) === d) {
-            return 'invalid fp: must be under a folder'
-        }
-    }
-}
 
 
 //toWriteTarget, fp為指向既存項目之符號連結者回其實際路徑(改前經連結寫入; 原子寫入本身不經連結寫入其指向), 其餘回原值
@@ -180,11 +130,11 @@ const toWriteTarget = (fp) => {
  * 頁面請求自行逐跳跟隨轉址(至多20次)，每一跳之目標皆須通過url之檢核，不合即reject且不向其發請求。
  *
  * @param {String} url 輸入Facebook Reel網址字串，須為https、主機為facebook.com或fb.watch(含子網域)且不帶帳號密碼；不合即reject，不發任何請求
- * @param {String} fp 輸入儲存video(*.mp4)檔案路徑字串。請求前檢測：須非空白、不含NUL、不以分隔字元結尾、最末段為合法之單一檔名〔各平台一律套Windows之規則〕；既存者須為一般檔(資料夾、指向資料夾之連結、懸空連結、連結循環、FIFO、裝置檔皆拒)；不存在者其最近之既存上層須為資料夾(上層為檔案〔含間接〕、懸空連結或連結循環者拒)。不合即reject固定訊息，不發任何請求。上層資料夾不存在者自動建立(指向資料夾之junction、連結照常寫入)。路徑過長、父段非法、無寫入權限、唯讀或被占用、磁碟滿等只能於寫入時得知
+ * @param {String} fp 輸入儲存video(*.mp4)檔案路徑字串。請求前檢測(同wsemi fsChkFileTarget)：須非空白、不含NUL、不以分隔字元結尾、最末段為合法之單一檔名〔各平台一律套Windows之規則〕且不超過255(Windows以UTF-16碼元計，其他平台以UTF-8位元組計)；既存者須為一般檔(資料夾、指向資料夾之連結、懸空連結、連結循環、FIFO、裝置檔皆拒)；不存在者其最近之既存上層須為資料夾(上層為檔案〔含間接〕、懸空連結或連結循環者拒)；讀不到狀態者(權限不足、被系統占用等)亦拒。不合即reject固定訊息，不發任何請求。上層資料夾不存在者自動建立(指向資料夾之junction、連結照常寫入)。上層各段之名稱非法或過長、無寫入權限、唯讀或被占用之目標、磁碟滿等只能於寫入時得知
  * @param {Object} [opt={}] 輸入設定物件，預設{}；undefined、null視為未給，其餘須為一般物件
  * @param {Function} [opt.funProg=null] 輸入回傳進度函數，傳入參數為prog代表進度百分比(0~100)、nn代表當前已下載bytes、na代表全部須下載bytes，預設null
  * @param {String} [opt.cookie=null] 輸入呼叫端自己的cookie標頭字串(非空且只含可印出之ASCII字元)，只附於主機為facebook.com(含子網域)之頁面請求，不送往fb.watch、影片下載網址或其他網域；未給(undefined、null)不送任何cookie，給了而無效即reject，預設null
- * @returns {Promise} 回傳Promise，resolve回傳'ok'，reject回傳錯誤訊息。請求過之網址之查詢參數值與opt.cookie(長度4以上者)於外來錯誤值中以***取代。影片以原子寫入就位(同資料夾暫存檔再改名)，寫檔失敗時reject Error('write mp4 fail')(系統錯誤時系統錯誤碼在code，其餘code為undefined)，目標檔不會被寫成半檔、既有之檔不變
+ * @returns {Promise} 回傳Promise，resolve回傳'ok'，reject回傳錯誤訊息。請求過之網址之查詢參數值與opt.cookie(長度4以上者)於外來錯誤值中以***取代(持有agent、socket等共用連線資源之錯誤值回副本，該資源為'[Object]')。影片以原子寫入就位(同資料夾暫存檔再改名)，寫檔失敗時reject Error('write mp4 fail')(系統錯誤時系統錯誤碼在code，其餘code為undefined)，目標檔不會被寫成半檔、既有之檔不變
  * @example
  * import fs from 'fs'
  * import WDwloadReel from './src/WDwloadReel.mjs'
@@ -236,7 +186,7 @@ async function WDwloadReel(url, fp, opt = {}) {
     }
 
     //check, fp不可寫者先拒(先於任何請求, 免整支影片下載完才於寫檔時失敗), 訊息不帶值
-    let msgFp = chkPath(fp, 'fp', { nonBlank: true, file: true }) || chkFpPlace(fp)
+    let msgFp = fsChkFileTarget(fp)
     if (msgFp !== '') {
         return Promise.reject(msgFp)
     }
@@ -272,14 +222,11 @@ async function WDwloadReel(url, fp, opt = {}) {
     //sentUrls, 本次請求過之網址(各跳頁面網址與影片網址); 外來錯誤值交出前以其全部查詢參數值與cookie為秘密遮蔽(帳本R-MASK-01)
     let sentUrls = []
     let maskOut = (v) => {
-        let values = sentUrls.flatMap(queryValuesOf)
-        if (cookie !== null) {
-            values.push(cookie, ...cookieValuesOf(cookie))
-        }
-        return maskDiagErr(v, getDiagSecrets({ values }))
+        let values = cookie === null ? [] : [cookie, ...cookieValuesOf(cookie)]
+        return maskDiagErr(v, getDiagSecrets({ urls: sentUrls.flatMap(toQueryUrls), values }, { queryValues: 'all' }))
     }
 
-    //external, 執行外來操作(請求、讀取回應), 失敗者以遮蔽後之值拋出(無可遮者為原物件)
+    //external, 執行外來操作(請求、讀取回應), 失敗者以遮蔽後之值拋出(無可遮且不持有共用連線資源者為原物件)
     let external = async (fn) => {
         try {
             return await fn()
@@ -474,7 +421,7 @@ export default WDwloadReel
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 16 2026 21:39:46 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Thu Dec 17 2026 01:47:22 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
