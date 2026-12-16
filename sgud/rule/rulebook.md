@@ -46,6 +46,31 @@
 
 - 要求:預設全套不得向外部網站(含 Facebook)發請求;用 `test/tools/fixtures.mjs` 之替身 `fetch` 或本機夾具伺服器,並以 `test/tools/netGuard.mjs` 拒絕非回送位址之連線.連外實跑(`test/WDwloadReel.test.mjs` 之 live 案)僅於環境變數 `WDWLOAD_REEL_LIVE=1` 時執行,需 cookie 者另設 `WDWLOAD_REEL_COOKIE`.
 
+### R-FP-01 `fp` 事前檢測
+
+- 要求:下列不合者先於任何網路請求(頁面與影片)reject,訊息為固定詞彙、不帶輸入值:
+  1. 字面形狀:wsemi `chkPath(fp, 'fp', { nonBlank: true, file: true })`(非空字串、不含 NUL、非純空白、為可寫入之檔案路徑:不以分隔字元結尾、最末段不為 `.`／`..`、非根、最末段為 Windows 嚴格規則下之單一檔名,各平台一致).
+  2. 既存之項目(跟連結判定)須為一般檔:資料夾、指向資料夾之連結、懸空之連結、連結循環、具名管道(FIFO)、裝置檔、socket 皆 `invalid fp: must be a file or not exist`.
+  3. 不存在者,其最近之既存上層須為資料夾(跟連結;懸空之連結與連結循環亦拒;逐層上查至根仍無一存在者亦拒):`invalid fp: must be under a folder`.
+- 只能於寫入時得知者(不事前檢測):路徑過長或父段含非法字元、父資料夾無寫入權限、唯讀(Windows)或被占用之目標、磁碟滿、下載期間路徑之種類改變、stat 被權限擋住之上層.
+- 單一擁有者:`chkPath` 之後之 `chkFpPlace`(`WDwloadReel` 開頭,`url` 檢測之後).
+- 測試:`test/unit-fp-write.test.mjs`〈fp事前檢測〉.
+
+### R-MASK-01 外來錯誤值不得帶出請求網址之查詢參數值與 cookie
+
+- 要求:本次呼叫請求過之網址(各跳頁面網址、影片網址)之全部查詢參數值(原字面與解析後字面;無 `=` 者整段即值;`+` 另取空白形;`true`／`false`／`null` 不列)與 `opt.cookie`(整串與各組值)列為秘密,經 wsemi `getDiagSecrets({ values })` → `maskDiagErr` 遮蔽.依 wsemi 之對外錯誤清單規則,長度未滿 4 字元者不取代.
+- 只遮外來值,固定詞彙之 reject 不經遮罩;無可遮者原物件原樣(身分不變),有可遮者為同類別之副本.
+- 外來值出口全集(盤點指令:`git grep -n -E "external\(|maskOut\(" -- src`):①頁面請求 `fetch`;②轉址回應之 `res.body.cancel()`;③頁面回應之 `res.text()`;④影片請求 `fetch`(訊息併入 `fetch mp4 fail: …`);⑤影片串流之 `reader.read()`;⑥⑦頁面與影片之 `HTTP <status> <statusText>` 之 `statusText`(狀態碼為本套件自填,不遮).不遮者:固定詞彙、`downloaded but not valid mp4 (first 16 bytes: …)`(回應本體前 16 位元組之十六進位,非網址)、`JSON.parse` 之語法錯誤(Node 之訊息只含位置,不含原文)、呼叫端 `funProg` 拋出者、寫入失敗(固定訊息 `write mp4 fail`).
+- 測試:`test/api-mask-query.test.mjs`.
+
+### R-WRITE-01 寫檔為原子寫入,結果必檢查
+
+- 要求:影片以 wsemi `fsWriteBufferAtomic` 寫入(同資料夾暫存檔再改名就位),上層資料夾不存在由其建立(遞迴 `mkdir`,指向資料夾之 junction／連結照常寫入);結果以 `chkFsResult(r, 'write mp4 fail')` 檢查,失敗即 reject `Error('write mp4 fail')`(系統錯誤碼在 `err.code`).失敗時不得留下半檔或暫存檔,既有之檔內容不得改變,且不回報 `funProg` 100.
+- `fp` 為指向既存檔之符號連結者寫至所指之檔(改前經連結寫入之行為;原子寫入本身不經連結寫入其指向,故由 `toWriteTarget` 解析);懸空之連結於事前檢測拒收(R-FP-01),不於所指處建立項目.
+- 寫入步驟之失敗:系統錯誤者 `err.code` 有值;wsemi 回固定字串者(下載期間路徑變為資料夾、連結或其他非一般檔)`err.code` 為 `undefined`.
+- 站點全集:`git grep -n -E "writeFile|fsWrite|mkdir|fsCreateFolder" -- src`,寫檔僅 1 處(`fsWriteBufferAtomic`).
+- 測試:`test/unit-fp-write.test.mjs`〈建夾與寫入〉.
+
 ## 2. 改動範圍 → 測試
 
 本套件無 e2e 測試;全部測試為 unit／api,數秒內完成,任何改動皆跑全套(`npm test`).改 `src/` 後須以 `node toolg/gDistRollup.mjs` 重建 `dist` 再跑(守門含 `dist`).
@@ -53,10 +78,17 @@
 ## 3. 已知限制
 
 - 頁面只有 `hd` 網址而無 `sd` 時回 `no video url found in page`.
-- `fp` 僅檢核為非空字串.
+- `fp` 之檔名規則各平台一律套 Windows 嚴格規則:POSIX 上含 `<>:"|?*`、尾端點或空白、或為保留裝置名之檔名被拒收.
+- 原子寫入以新檔取代舊檔:既有檔之權限與 ACL 不保留、硬連結之其他名稱仍為舊內容;POSIX 上唯讀之既有檔亦被取代(Windows 上唯讀檔仍寫入失敗);裝置檔與具名管道不收(事前檢測即拒,R-FP-01).
+- `fp` 指向之暫時狀態於事前檢測與寫入之間可能改變(檢測後才變成資料夾等),由寫入步驟以 `write mp4 fail` 回報.
+- 寫入失敗之清理為盡力而為:清除暫存檔失敗或行程中途被終止時,目標資料夾可能殘留 `*.tmp`(目標檔本身仍是原內容或完整新內容);套件不回報殘留清單.
+- 上層資料夾不存在時先建立再寫入;其後寫入失敗者,新建之空資料夾不移除.
+- `Content-Length` 小於實際位元組數時,中段 `funProg` 之百分比可能在寫入前到達或超過 100(末值仍只在寫入成功後回報 100).
+- 真實之檔案符號連結行為(寫經連結、保留連結)未於本機驗證(Windows 無建立權限),僅以替身驗路由;FIFO、裝置檔、socket 之拒收亦只以替身驗(本機無 POSIX 環境).
+- 查詢參數值與 cookie 之遮蔽只取代長度 4 字元以上者(wsemi 對外錯誤清單之規則);無 `=` 之查詢段整段視為值;無法由本套件辨識之變形(如伺服器截段或另行編碼後回顯)不遮.
 - 影片下載網址取自頁面內容,不另檢核網域(不帶 cookie).
 - 需要登入之頁面,不給 `opt.cookie` 時可能取不到影片網址(取決於對方).
 
 ## 4. 破壞性變更紀錄
 
-`1.0.74` 之後之版本:套件不再內建任何 cookie(改由 `opt.cookie` 提供);`url` 收嚴(R-URL-01);轉址逐跳檢核(R-REDIRECT-01);`opt` 須為一般物件;`url` 無效之訊息由 `invalid url` 改為 `invalid url: must be a https url of facebook.com or fb.watch`.詳見 README〈Breaking changes〉.
+`1.0.74` 之後之版本:套件不再內建任何 cookie(改由 `opt.cookie` 提供);`url` 收嚴(R-URL-01);轉址逐跳檢核(R-REDIRECT-01);`opt` 須為一般物件;`url` 無效之訊息由 `invalid url` 改為 `invalid url: must be a https url of facebook.com or fb.watch`;`fp` 事前檢測收嚴(R-FP-01),原訊息 `fp is not a string` 改為 `invalid fp: …`;寫檔失敗之 reject 由原生錯誤改為 `Error('write mp4 fail')`(R-WRITE-01);懸空連結、特殊檔與上層非資料夾之 `fp` 由下載後失敗改為請求前拒收(R-FP-01);外來錯誤值含請求網址之查詢參數值或 cookie 者改為遮蔽後之副本(R-MASK-01).詳見 README〈Breaking changes〉.

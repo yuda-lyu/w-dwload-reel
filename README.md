@@ -85,7 +85,29 @@ test()
 ## 用法
 
 
-前置條件:可連網至 Facebook,且該 Reel 看得到(須登入者另給 cookie).改寫自 `src/WDwloadReel.mjs` 之範例:
+前置條件:可連網至 Facebook,且該 Reel 看得到(須登入者另給 cookie).
+
+存檔路徑 `fp`:上層資料夾不存在會自動建立,以原子寫入就位.以下分兩類:
+
+| 何時失敗 | 情形 | reject 值 |
+|---|---|---|
+| 任何網路請求之前 | `fp` 非字串、空字串、純空白、含 NUL;以分隔字元結尾、`.`、`..`、根;最末段不是合法之單一檔名(各平台一律套 Windows 規則) | `invalid fp: …`(不帶傳入值) |
+| 任何網路請求之前 | 既存之項目不是一般檔:資料夾、指向資料夾之連結、懸空之連結、連結循環、FIFO、裝置檔、socket | `invalid fp: must be a file or not exist` |
+| 任何網路請求之前 | 最近之既存上層不是資料夾:上層為檔案(含間接)、懸空之連結或連結循環,或整條路徑無任何既存項目(如不存在之磁碟) | `invalid fp: must be under a folder` |
+| 下載完成後之寫入步驟 | 路徑過長或父段含非法字元、無寫入權限、唯讀(Windows)或被占用之目標、磁碟滿、下載期間路徑之種類改變 | `Error('write mp4 fail')` |
+
+寫入步驟之失敗不會留下寫一半之目標檔,既有之檔內容不變.`err.code` 只在系統錯誤時有值;下載期間路徑變為資料夾等情形 `err.code` 為 `undefined`.
+
+網址之憑證:本次請求過之網址(Reel 頁、轉址途中、影片網址)之查詢參數值與 `opt.cookie` 之值,於外來錯誤(網路錯誤、串流錯誤、伺服器之狀態文字)之訊息內以 `***` 取代(長度 4 字元以上者;`true`、`false`、`null` 不取代).
+
+已知限制:
+
+* 寫入失敗之清理為盡力而為:暫存檔清不掉或行程中途被終止時,目標資料夾可能殘留 `*.tmp`.
+* 上層資料夾不存在時先建立再寫入;其後寫入失敗者,新建之空資料夾不移除.
+* 回應之 `Content-Length` 小於實際大小時,中段進度可能在寫入前就到達或超過 100.
+* 真實之檔案符號連結(寫經連結、連結保留)與 FIFO、裝置檔之行為未在本機實測,僅以替身驗證.
+
+改寫自 `src/WDwloadReel.mjs` 之範例:
 
 ```js
 import WDwloadReel from 'w-dwload-reel'
@@ -112,6 +134,10 @@ Applies to releases after `1.0.74`.
 * **`url` is checked strictly.** It must be an `https` URL whose host is `facebook.com` or `fb.watch` (or a subdomain of them), without user name or password. Anything else is rejected before any request with `invalid url: must be a https url of facebook.com or fb.watch`.
 * **Redirects of the page request are followed hop by hop** (up to 20). A redirect to a target that does not pass the same `url` check is rejected.
 * **`opt` must be a plain object** (`undefined` and `null` mean not given); otherwise the call is rejected with `invalid opt: must be a readable object`.
+* **`fp` is checked before any request.** It must be a non-blank string that names a writable file: no trailing path separator, not `.`, `..` or a root, and a single valid file name as the last segment (the Windows naming rules apply on every platform, so names containing `<>:"|?*`, ending in a dot or a space, or reserved device names are refused). An existing entry must be a regular file (folders, links to folders, dangling links, link loops, FIFOs, device files and sockets are refused), and if nothing exists there, its nearest existing parent must be a folder. Rejection messages are `invalid fp: must be a non-empty string`, `invalid fp: must be a non-blank string`, `invalid fp: must not contain a NUL character`, `invalid fp: must be a file path`, `invalid fp: must be a file or not exist` and `invalid fp: must be under a folder` (before: `fp is not a string`, or a file system error after the whole video had been downloaded).
+* **The video is written atomically** (temporary file in the same folder, then rename). A failed write now rejects with `Error('write mp4 fail')` instead of the native file system error; `err.code` holds the system error code when there is one and is `undefined` otherwise. The previous file is never left half written. Missing parent folders are still created, and a parent that is a junction or link to a folder still works.
+* **Side effects of replacing an existing file:** it becomes a new file (its permissions and ACL are not kept, other hard links keep the old content, and on POSIX a read-only file is replaced). If `fp` is a symbolic link to an existing file, the video is written to that file.
+* **Error values from outside the package are masked.** The values of all query parameters of every requested URL, and the values in `opt.cookie`, are replaced with `***` in network errors, stream errors and server status texts (values of 4 characters or more, except `true`, `false` and `null`). A value with nothing to mask is passed through unchanged.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-dwload-reel/global.html).

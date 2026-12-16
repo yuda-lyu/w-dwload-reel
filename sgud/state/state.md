@@ -1,7 +1,8 @@
 # 狀態
 
-- 下載 Facebook Reel 影片:`src/WDwloadReel.mjs`.`url` 收嚴(R-URL-01)、`opt.cookie` 由呼叫端提供且只送 `facebook.com` 網域(R-COOKIE-01、R-COOKIE-02)、轉址逐跳檢核(R-REDIRECT-01)、未使用欄位不解析(R-PARSE-01)、不寫死憑證(R-CRED-01)皆已做,已重建 `dist`.
-- 尚未發布(`package.json` 版本仍為 `1.0.74`);發布時流程重產 `docs/`,發布後以 `node test/tools/credentialScan.mjs docs` 確認.
-- 測試(全部本機夾具、不連外):`test/WDwloadReel.test.mjs`(下載行為;另有需 `WDWLOAD_REEL_LIVE=1` 才跑之連外案)、`test/unit-url-cookie.test.mjs`、`test/unit-unused-fields.test.mjs`、`test/unit-no-hardcoded-credential.test.mjs`、`test/api-redirect-cookie.test.mjs`(本機伺服器).最近一次全套:2026-12-05,110 通過、1 略過(連外案).
+- 下載 Facebook Reel 影片:`src/WDwloadReel.mjs`.`url` 收嚴(R-URL-01)、`opt.cookie` 由呼叫端提供且只送 `facebook.com` 網域(R-COOKIE-01、R-COOKIE-02)、轉址逐跳檢核(R-REDIRECT-01)、未使用欄位不解析(R-PARSE-01)、不寫死憑證(R-CRED-01)、`fp` 事前檢測含落點種類與上層(R-FP-01)、原子寫入且建夾寫入之結果必檢查(R-WRITE-01)、外來錯誤值遮蔽查詢參數值與 cookie(R-MASK-01)皆已做,已重建 `dist`.
+- 相依:`wsemi` `^1.9.115`(2026-12-16 升級並核對,本套件用到之函數行為不變).
+- 版本:`package.json` 為 `1.0.85`;2026-12-16 之 R-FP-01、R-WRITE-01、R-MASK-01 修正尚未發布.發布時流程重產 `docs/`,發布後以 `node test/tools/credentialScan.mjs docs` 確認.
+- 測試(全部本機夾具、不連外):`test/WDwloadReel.test.mjs`(下載行為;另有需 `WDWLOAD_REEL_LIVE=1` 才跑之連外案)、`test/unit-fp-write.test.mjs`(`fp` 檢測、建夾、原子寫入、連結;一案真符號連結於無建立權限之 Windows 略過)、`test/unit-url-cookie.test.mjs`、`test/unit-unused-fields.test.mjs`、`test/unit-no-hardcoded-credential.test.mjs`、`test/api-redirect-cookie.test.mjs`、`test/api-mask-query.test.mjs`(本機伺服器與替身).最近一次全套:2026-12-16,172 通過、2 略過(連外案、真符號連結案).
 - 連外案(`WDWLOAD_REEL_LIVE=1`):本次改版後未實跑(不得連外);對方下架影片、調整頁面或要求登入時會失敗,屬外部因素,須先確認再判定是否為本套件問題.驗下載檔為 mp4(檔首 box 型別 `ftyp`)且大於 1 MB,不比對確切位元組數.
-- 已知限制見規則帳本 §3.
+- 已知限制見規則帳本 §3;要點:寫入失敗時清理盡力而為(暫存檔可能殘留)、新建之空上層資料夾不移除、`Content-Length` 不實時中段進度可能超過 100、真符號連結與 FIFO／裝置檔未在本機實測、長度未滿 4 字元之查詢值不遮蔽.
