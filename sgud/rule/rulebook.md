@@ -48,20 +48,24 @@
 
 ### R-FP-01 `fp` 事前檢測
 
-- 要求:下列不合者先於任何網路請求(頁面與影片)reject,訊息為固定詞彙、不帶輸入值:
-  1. 字面形狀:wsemi `chkPath(fp, 'fp', { nonBlank: true, file: true })`(非空字串、不含 NUL、非純空白、為可寫入之檔案路徑:不以分隔字元結尾、最末段不為 `.`／`..`、非根、最末段為 Windows 嚴格規則下之單一檔名,各平台一致).
-  2. 既存之項目(跟連結判定)須為一般檔:資料夾、指向資料夾之連結、懸空之連結、連結循環、具名管道(FIFO)、裝置檔、socket 皆 `invalid fp: must be a file or not exist`.
-  3. 不存在者,其最近之既存上層須為資料夾(跟連結;懸空之連結與連結循環亦拒;逐層上查至根仍無一存在者亦拒):`invalid fp: must be under a folder`.
-- 只能於寫入時得知者(不事前檢測):路徑過長或父段含非法字元、父資料夾無寫入權限、唯讀(Windows)或被占用之目標、磁碟滿、下載期間路徑之種類改變、stat 被權限擋住之上層.
-- 單一擁有者:`chkPath` 之後之 `chkFpPlace`(`WDwloadReel` 開頭,`url` 檢測之後).
+- 要求:下列不合者先於任何網路請求(頁面與影片)reject,訊息為固定詞彙、不帶輸入值.判定全歸 wsemi `fsChkFileTarget(fp)`(本套件不另寫):
+  1. 字面形狀:同 `chkPath(fp, 'fp', { nonBlank: true, file: true })`(非空字串、不含 NUL、非純空白、為可寫入之檔案路徑:不以分隔字元結尾、最末段不為 `.`／`..`、非根、最末段為 Windows 嚴格規則下之單一檔名,各平台一致).
+  2. 最末段檔名超過 255(Windows 以 UTF-16 碼元計,其他平台以 UTF-8 位元組計):`invalid fp: file name too long`(本判定先於下列者).
+  3. 既存之項目(跟連結判定)須為一般檔:資料夾、指向資料夾之連結、懸空之連結、連結循環、具名管道(FIFO)、裝置檔、socket 皆 `invalid fp: must be a file or not exist`;取不到狀態者(`ENOENT`、`ENOTDIR` 以外之錯誤:權限不足、被系統占用、整段路徑超過系統上限等)同.
+  4. 不存在者,其最近之既存上層須為資料夾(跟連結;懸空之連結、連結循環、取不到狀態者亦拒;逐層上查至根仍無一存在者亦拒):`invalid fp: must be under a folder`.
+- 只能於寫入時得知者(不事前檢測):上層各段之名稱非法或過長(Windows 之 stat 回 `ENOENT`)、父資料夾無寫入權限、唯讀(Windows)或被占用(取得到狀態者)之目標、磁碟滿、下載期間路徑之種類改變.
+- 單一擁有者:wsemi `fsChkFileTarget`(呼叫點僅 `WDwloadReel` 開頭,`url` 檢測之後).寫入語意(指向既存檔之連結寫至所指之檔)屬 R-WRITE-01 之 `toWriteTarget`,與本檢查分開.
 - 測試:`test/unit-fp-write.test.mjs`〈fp事前檢測〉.
+- 變更紀錄:2026-12-17 由自寫之 `chkFpPlace` 改用 wsemi `fsChkFileTarget`(wsemi 1.9.116);新增拒收過長檔名與取不到狀態者,無放寬(149 個情境對拍).
 
 ### R-MASK-01 外來錯誤值不得帶出請求網址之查詢參數值與 cookie
 
-- 要求:本次呼叫請求過之網址(各跳頁面網址、影片網址)之全部查詢參數值(原字面與解析後字面;無 `=` 者整段即值;`+` 另取空白形;`true`／`false`／`null` 不列)與 `opt.cookie`(整串與各組值)列為秘密,經 wsemi `getDiagSecrets({ values })` → `maskDiagErr` 遮蔽.依 wsemi 之對外錯誤清單規則,長度未滿 4 字元者不取代.
-- 只遮外來值,固定詞彙之 reject 不經遮罩;無可遮者原物件原樣(身分不變),有可遮者為同類別之副本.
+- 要求:本次呼叫請求過之網址(各跳頁面網址、影片網址)之全部查詢參數值(原字面與解析後字面;無 `=` 者整段即值;`+` 另取空白形;值為 `true`／`false`／`null` 不列)與 `opt.cookie`(整串與各組值)列為秘密,經 wsemi `getDiagSecrets({ urls, values }, { queryValues: 'all' })` → `maskDiagErr` 遮蔽.依 wsemi 之對外錯誤清單規則,長度未滿 4 字元者不取代.
+- 取值由 wsemi 做;本套件只把各網址之查詢字串改掛虛擬主機(`toQueryUrls`:原字面與解析後各一條),因直接給原網址時整串網址亦被列為秘密.改掛法之不變量:新舊清單比對「改前之清單 ⊆ 現行清單」.
+- 只遮外來值,固定詞彙之 reject 不經遮罩;無可遮且不持有共用連線資源者原物件原樣(身分不變),有可遮者或持有 `http.Agent`、socket、http2 Session、undici 分派器者(wsemi 1.9.116 起,該資源呈 `'[Object]'`)為同類別之副本.
 - 外來值出口全集(盤點指令:`git grep -n -E "external\(|maskOut\(" -- src`):①頁面請求 `fetch`;②轉址回應之 `res.body.cancel()`;③頁面回應之 `res.text()`;④影片請求 `fetch`(訊息併入 `fetch mp4 fail: …`);⑤影片串流之 `reader.read()`;⑥⑦頁面與影片之 `HTTP <status> <statusText>` 之 `statusText`(狀態碼為本套件自填,不遮).不遮者:固定詞彙、`downloaded but not valid mp4 (first 16 bytes: …)`(回應本體前 16 位元組之十六進位,非網址)、`JSON.parse` 之語法錯誤(Node 之訊息只含位置,不含原文)、呼叫端 `funProg` 拋出者、寫入失敗(固定訊息 `write mp4 fail`).
 - 測試:`test/api-mask-query.test.mjs`.
+- 變更紀錄:2026-12-17 由自寫之 `queryValuesOf`(抽查詢值後以 `values` 傳入)改用 `queryValues: 'all'`;查詢值含 `@`、`;` 時 wsemi 另列其片段(多遮),4029 個網址之清單比對無少列.
 
 ### R-WRITE-01 寫檔為原子寫入,結果必檢查
 
@@ -86,9 +90,10 @@
 - `Content-Length` 小於實際位元組數時,中段 `funProg` 之百分比可能在寫入前到達或超過 100(末值仍只在寫入成功後回報 100).
 - 真實之檔案符號連結行為(寫經連結、保留連結)未於本機驗證(Windows 無建立權限),僅以替身驗路由;FIFO、裝置檔、socket 之拒收亦只以替身驗(本機無 POSIX 環境).
 - 查詢參數值與 cookie 之遮蔽只取代長度 4 字元以上者(wsemi 對外錯誤清單之規則);無 `=` 之查詢段整段視為值;無法由本套件辨識之變形(如伺服器截段或另行編碼後回顯)不遮.
+- 查詢值含 `@` 或 `;` 者,wsemi 另把片段列為秘密(可能連參數名、網域一併遮);片段恰為 `true`／`false`／`null`(如 `?x=ab;true`、`?m=a@x/true`)時該字亦被取代.屬 wsemi `getDiagSecrets` 之行為,本套件不另行過濾.
 - 影片下載網址取自頁面內容,不另檢核網域(不帶 cookie).
 - 需要登入之頁面,不給 `opt.cookie` 時可能取不到影片網址(取決於對方).
 
 ## 4. 破壞性變更紀錄
 
-`1.0.74` 之後之版本:套件不再內建任何 cookie(改由 `opt.cookie` 提供);`url` 收嚴(R-URL-01);轉址逐跳檢核(R-REDIRECT-01);`opt` 須為一般物件;`url` 無效之訊息由 `invalid url` 改為 `invalid url: must be a https url of facebook.com or fb.watch`;`fp` 事前檢測收嚴(R-FP-01),原訊息 `fp is not a string` 改為 `invalid fp: …`;寫檔失敗之 reject 由原生錯誤改為 `Error('write mp4 fail')`(R-WRITE-01);懸空連結、特殊檔與上層非資料夾之 `fp` 由下載後失敗改為請求前拒收(R-FP-01);外來錯誤值含請求網址之查詢參數值或 cookie 者改為遮蔽後之副本(R-MASK-01).詳見 README〈Breaking changes〉.
+`1.0.74` 之後之版本:套件不再內建任何 cookie(改由 `opt.cookie` 提供);`url` 收嚴(R-URL-01);轉址逐跳檢核(R-REDIRECT-01);`opt` 須為一般物件;`url` 無效之訊息由 `invalid url` 改為 `invalid url: must be a https url of facebook.com or fb.watch`;`fp` 事前檢測收嚴(R-FP-01),原訊息 `fp is not a string` 改為 `invalid fp: …`;寫檔失敗之 reject 由原生錯誤改為 `Error('write mp4 fail')`(R-WRITE-01);懸空連結、特殊檔與上層非資料夾之 `fp` 由下載後失敗改為請求前拒收(R-FP-01);外來錯誤值含請求網址之查詢參數值或 cookie 者改為遮蔽後之副本(R-MASK-01).最末段檔名超過 255 與取不到狀態之 `fp` 改為請求前拒收(新訊息 `invalid fp: file name too long`;過長檔名且上層為檔案時訊息亦為此)(R-FP-01);持有共用連線資源之外來錯誤值改回副本(R-MASK-01).詳見 README〈Breaking changes〉.

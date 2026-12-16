@@ -17,6 +17,12 @@
 - 「被占用」之寫入失敗可用 `fs.openSync(fp, fs.constants.O_RDONLY | 0x10000000)`(不共用持檔)重現;「寫到一半」以暫換 `fs.writeFileSync` 寫部分後拋 `ENOSPC` 重現(改前碼會把舊檔截斷成部分內容).
 - Windows 之 `statSync`:懸空 junction、指向檔案之 junction 回 `ENOENT`,junction 循環回 `ELOOP`,`lstatSync` 皆回連結本身;上層為檔案時 `stat(上層檔/x)` 回 `ENOENT`(非 `ENOTDIR`).事前判定上層須逐層向上查既存者,不能依錯誤碼.
 
+## 2026-12-17 自寫輔助改用 wsemi
+
+- 換掉自寫判定前,把「改前實作」(取自改前副本並附匯出)與新實作對同一批情境各跑一次比回傳值,不手抄判定;另以 `fs` 之替身讓 `statSync`／`lstatSync` 拋各種錯誤碼,才看得到「取不到狀態」之新增拒收.
+- `getDiagSecrets` 之 `urls` 會把整串網址列為秘密;只要查詢值時,把查詢字串改掛虛擬主機.改掛法會丟失兩類細微寫法(`#` 前之尾端空白被 URL 解析器當整串尾端剔除;非 http(s) 之網址與虛擬主機之編碼集合不同),以模糊輸入比對「舊清單 ⊆ 新清單」才抓得到,原字面與解析後之 `search` 各掛一條即全包含.
+- Windows 之 `statSync`:父段名稱非法或過長回 `ENOENT`(事前檢查放行,寫入時才失敗),整段路徑超過約 32767 回 `ENAMETOOLONG`、`pagefile.sys` 類回 `EPERM`(事前拒收).
+
 ## 2026-12-16 外來錯誤值之遮蔽
 
 - Node 24 內建 `fetch`:串流中途斷線之錯誤(`TypeError: terminated`)不帶網址;但相對網址(`Failed to parse URL from …`)與帶帳密之網址(`Request cannot be constructed …`)之訊息帶整個網址含查詢參數;狀態文字由伺服器決定,可回顯請求目標與 cookie.

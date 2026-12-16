@@ -160,6 +160,31 @@ describe('api mask query', function() {
             assert.strictEqual(err, `HTTP 403 denied /${HOST_VIDEO}/v.mp4?***`)
         })
 
+        it('任意參數名稱(含中文名、非憑證字樣)之值皆遮', async function() {
+            route = routeVideo(`https://${HOST_VIDEO}/v.mp4?x1=ARBITRARY01&名=ARBITRARY02&page=ARBITRARY03`, (req, res) => deny(res, 403, 'ARBITRARY01 ARBITRARY02 ARBITRARY03'))
+            const err = await rejection(WDwloadReel(PAGE, out()))
+            assert.strictEqual(err, 'HTTP 403 denied *** *** ***')
+        })
+
+        it('值為true、false、null者不遮(否則訊息中之同字一併被取代)', async function() {
+            route = routeVideo(`https://${HOST_VIDEO}/v.mp4?a=true&b=false&c=NULL&d=abcdXYZ1`, (req, res) => deny(res, 403, 'true false NULL abcdXYZ1'))
+            const err = await rejection(WDwloadReel(PAGE, out()))
+            assert.strictEqual(err, 'HTTP 403 denied true false NULL ***')
+        })
+
+        //片段前之尾端空白: 實際送出者為%20, 回顯端再編碼(%2520)者亦整段遮, 不留尾段
+        it('解析後實際送出之字面再經編碼回顯者亦遮', async function() {
+            route = routeVideo(`https://${HOST_VIDEO}/v.mp4?oh=TAILSIG9 #part`, (req, res) => deny(res, 403, encodeURIComponent(req.url.split('?')[1])))
+            const err = await rejection(WDwloadReel(PAGE, out()))
+            assert.strictEqual(err, 'HTTP 403 denied oh%3D***')
+        })
+
+        it('片段內之?不屬查詢: 相對網址之片段原樣', async function() {
+            route = routeVideo('/v.mp4#frag?oh=NOTQUERY88', () => {})
+            const err = await rejection(WDwloadReel(PAGE, out()))
+            assert.strictEqual(err, 'fetch mp4 fail: Failed to parse URL from /v.mp4#frag?oh=NOTQUERY88')
+        })
+
         it('無查詢參數之網址: 回顯之網址原樣(秘密只有查詢值與cookie)', async function() {
             route = (host, p, req, res) => deny(res, 404, req.url)
             const err = await rejection(WDwloadReel(PAGE, out()))
@@ -278,13 +303,26 @@ describe('api mask query', function() {
             noLeak(err, ['STUBSIG333'])
         })
 
-        it('無可遮者: reject值為原物件(身分不變)', async function() {
+        it('無可遮且不持有共用連線資源者: reject值為原物件(身分不變)', async function() {
             const e = new Error('boom')
             fake = installFakeFetch(() => {
                 throw e
             })
             const err = await rejection(WDwloadReel(URL_PAGE_SIGNED, out()))
             assert.strictEqual(err, e)
+        })
+
+        it('持有http.Agent等共用連線資源者: 回副本, 該資源呈[Object], 其餘欄位照舊', async function() {
+            const e = Object.assign(new Error('boom'), { agent: new http.Agent(), keep: 'kept' })
+            fake = installFakeFetch(() => {
+                throw e
+            })
+            const err = await rejection(WDwloadReel(URL_PAGE_SIGNED, out()))
+            assert.notStrictEqual(err, e)
+            assert.ok(err instanceof Error)
+            assert.strictEqual(err.message, 'boom')
+            assert.strictEqual(err.agent, '[Object]')
+            assert.strictEqual(err.keep, 'kept')
         })
     })
 

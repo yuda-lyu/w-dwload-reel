@@ -92,13 +92,14 @@ test()
 | 何時失敗 | 情形 | reject 值 |
 |---|---|---|
 | 任何網路請求之前 | `fp` 非字串、空字串、純空白、含 NUL;以分隔字元結尾、`.`、`..`、根;最末段不是合法之單一檔名(各平台一律套 Windows 規則) | `invalid fp: …`(不帶傳入值) |
-| 任何網路請求之前 | 既存之項目不是一般檔:資料夾、指向資料夾之連結、懸空之連結、連結循環、FIFO、裝置檔、socket | `invalid fp: must be a file or not exist` |
-| 任何網路請求之前 | 最近之既存上層不是資料夾:上層為檔案(含間接)、懸空之連結或連結循環,或整條路徑無任何既存項目(如不存在之磁碟) | `invalid fp: must be under a folder` |
-| 下載完成後之寫入步驟 | 路徑過長或父段含非法字元、無寫入權限、唯讀(Windows)或被占用之目標、磁碟滿、下載期間路徑之種類改變 | `Error('write mp4 fail')` |
+| 任何網路請求之前 | 最末段檔名超過 255(Windows 以 UTF-16 碼元計,其他平台以 UTF-8 位元組計) | `invalid fp: file name too long` |
+| 任何網路請求之前 | 既存之項目不是一般檔:資料夾、指向資料夾之連結、懸空之連結、連結循環、FIFO、裝置檔、socket;以及讀不到狀態者(權限不足、被系統占用、整段路徑超過系統上限等,不存在除外) | `invalid fp: must be a file or not exist` |
+| 任何網路請求之前 | 最近之既存上層不是資料夾:上層為檔案(含間接)、懸空之連結或連結循環、讀不到狀態,或整條路徑無任何既存項目(如不存在之磁碟) | `invalid fp: must be under a folder` |
+| 下載完成後之寫入步驟 | 上層各段之名稱非法或過長、無寫入權限、唯讀(Windows)或被占用之目標、磁碟滿、下載期間路徑之種類改變 | `Error('write mp4 fail')` |
 
 寫入步驟之失敗不會留下寫一半之目標檔,既有之檔內容不變.`err.code` 只在系統錯誤時有值;下載期間路徑變為資料夾等情形 `err.code` 為 `undefined`.
 
-網址之憑證:本次請求過之網址(Reel 頁、轉址途中、影片網址)之查詢參數值與 `opt.cookie` 之值,於外來錯誤(網路錯誤、串流錯誤、伺服器之狀態文字)之訊息內以 `***` 取代(長度 4 字元以上者;`true`、`false`、`null` 不取代).
+網址之憑證:本次請求過之網址(Reel 頁、轉址途中、影片網址)之查詢參數值與 `opt.cookie` 之值,於外來錯誤(網路錯誤、串流錯誤、伺服器之狀態文字)之訊息內以 `***` 取代(長度 4 字元以上者;值為 `true`、`false`、`null` 不取代).查詢值含 `@` 或 `;` 者,其片段(如參數名、網域)亦可能一併被遮;片段恰為 `true`、`false`、`null` 者(如 `?x=ab;true`)該字亦被取代.
 
 已知限制:
 
@@ -134,10 +135,10 @@ Applies to releases after `1.0.74`.
 * **`url` is checked strictly.** It must be an `https` URL whose host is `facebook.com` or `fb.watch` (or a subdomain of them), without user name or password. Anything else is rejected before any request with `invalid url: must be a https url of facebook.com or fb.watch`.
 * **Redirects of the page request are followed hop by hop** (up to 20). A redirect to a target that does not pass the same `url` check is rejected.
 * **`opt` must be a plain object** (`undefined` and `null` mean not given); otherwise the call is rejected with `invalid opt: must be a readable object`.
-* **`fp` is checked before any request.** It must be a non-blank string that names a writable file: no trailing path separator, not `.`, `..` or a root, and a single valid file name as the last segment (the Windows naming rules apply on every platform, so names containing `<>:"|?*`, ending in a dot or a space, or reserved device names are refused). An existing entry must be a regular file (folders, links to folders, dangling links, link loops, FIFOs, device files and sockets are refused), and if nothing exists there, its nearest existing parent must be a folder. Rejection messages are `invalid fp: must be a non-empty string`, `invalid fp: must be a non-blank string`, `invalid fp: must not contain a NUL character`, `invalid fp: must be a file path`, `invalid fp: must be a file or not exist` and `invalid fp: must be under a folder` (before: `fp is not a string`, or a file system error after the whole video had been downloaded).
+* **`fp` is checked before any request.** It must be a non-blank string that names a writable file: no trailing path separator, not `.`, `..` or a root, and a single valid file name as the last segment (the Windows naming rules apply on every platform, so names containing `<>:"|?*`, ending in a dot or a space, or reserved device names are refused). The last segment may be at most 255 long (UTF-16 code units on Windows, UTF-8 bytes elsewhere). An existing entry must be a regular file (folders, links to folders, dangling links, link loops, FIFOs, device files, sockets and entries whose status cannot be read are refused), and if nothing exists there, its nearest existing parent must be a folder. Rejection messages are `invalid fp: must be a non-empty string`, `invalid fp: must be a non-blank string`, `invalid fp: must not contain a NUL character`, `invalid fp: must be a file path`, `invalid fp: file name too long`, `invalid fp: must be a file or not exist` and `invalid fp: must be under a folder` (before: `fp is not a string`, or a file system error after the whole video had been downloaded).
 * **The video is written atomically** (temporary file in the same folder, then rename). A failed write now rejects with `Error('write mp4 fail')` instead of the native file system error; `err.code` holds the system error code when there is one and is `undefined` otherwise. The previous file is never left half written. Missing parent folders are still created, and a parent that is a junction or link to a folder still works.
 * **Side effects of replacing an existing file:** it becomes a new file (its permissions and ACL are not kept, other hard links keep the old content, and on POSIX a read-only file is replaced). If `fp` is a symbolic link to an existing file, the video is written to that file.
-* **Error values from outside the package are masked.** The values of all query parameters of every requested URL, and the values in `opt.cookie`, are replaced with `***` in network errors, stream errors and server status texts (values of 4 characters or more, except `true`, `false` and `null`). A value with nothing to mask is passed through unchanged.
+* **Error values from outside the package are masked.** The values of all query parameters of every requested URL, and the values in `opt.cookie`, are replaced with `***` in network errors, stream errors and server status texts (values of 4 characters or more, except `true`, `false` and `null`). Fragments of a query value that contains `@` or `;` may be masked too (including a fragment that is exactly `true`, `false` or `null`). A value with nothing to mask is passed through unchanged, unless it holds a shared connection resource such as an `http.Agent` or a socket, in which case a copy is returned with that resource shown as `[Object]`.
 
 ## Documentation
 To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-dwload-reel/global.html).

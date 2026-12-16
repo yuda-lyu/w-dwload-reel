@@ -23,6 +23,7 @@ const MSG_NUL = 'invalid fp: must not contain a NUL character'
 const MSG_PATH = 'invalid fp: must be a file path'
 const MSG_KIND = 'invalid fp: must be a file or not exist'
 const MSG_UNDER = 'invalid fp: must be under a folder'
+const MSG_LONG = 'invalid fp: file name too long'
 const MSG_WRITE = 'write mp4 fail'
 
 
@@ -226,6 +227,56 @@ describe('unit fp/write', function() {
             finally {
                 fs.statSync = original
             }
+        })
+
+        it('拒收: 最末段檔名256個字元(超過上限), 不建立任何項目', async function() {
+            const d = sub()
+            await expectEarly(path.join(d, `${'a'.repeat(252)}.mp4`), MSG_LONG)
+            assert.deepStrictEqual(fs.readdirSync(d), [])
+        })
+
+        //邊界: 255個字元(Windows之UTF-16碼元與其他平台之位元組皆為255)收, 實際寫得進去
+        it('邊界: 最末段檔名255個字元者收, 完整寫入', async function() {
+            const d = sub()
+            const name = `${'a'.repeat(251)}.mp4`
+            fake = installFakeFetch(okHandler)
+            assert.strictEqual(await WDwloadReel(PAGE, path.join(d, name)), 'ok')
+            assert.ok(read(path.join(d, name)).equals(mp4))
+            assert.deepStrictEqual(fs.readdirSync(d), [name])
+        })
+
+        //denyStat, 使指定路徑之stat與lstat拋指定錯誤碼(讀不到狀態: 權限不足、被系統占用)
+        const denyStat = async (target, code, fn) => {
+            const o = { statSync: fs.statSync, lstatSync: fs.lstatSync }
+            const deny = (f) => (p, ...a) => {
+                if (p === target) {
+                    throw Object.assign(new Error(code), { code })
+                }
+                return f(p, ...a)
+            }
+            Object.assign(fs, { statSync: deny(o.statSync), lstatSync: deny(o.lstatSync) })
+            try {
+                await fn()
+            }
+            finally {
+                Object.assign(fs, o)
+            }
+        }
+
+        it('拒收: 既有檔讀不到狀態(替身: stat、lstat拋EPERM), 該檔不變', async function() {
+            const d = sub()
+            const fp = path.join(d, 'locked.mp4')
+            fs.writeFileSync(fp, 'OLD-CONTENT')
+            await denyStat(fp, 'EPERM', () => expectEarly(fp, MSG_KIND))
+            assert.strictEqual(String(read(fp)), 'OLD-CONTENT')
+        })
+
+        it('拒收: 上層讀不到狀態(替身: stat、lstat拋EACCES)', async function() {
+            const d = sub()
+            const up = path.join(d, 'denied')
+            fs.mkdirSync(up)
+            await denyStat(up, 'EACCES', () => expectEarly(path.join(up, 'a.mp4'), MSG_UNDER))
+            assert.deepStrictEqual(fs.readdirSync(up), [])
         })
 
         const underFile = [
