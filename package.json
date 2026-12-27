@@ -1,13 +1,13 @@
 {
   "name": "w-dwload-reel",
-  "version": "1.0.93",
+  "version": "1.0.94",
   "description": "下載Facebook Reel影片為mp4之工具",
   "main": "dist/w-dwload-reel.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.124"
+    "wsemi": "^1.9.128"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.42"
+    "w-package-tools": "^1.1.43"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

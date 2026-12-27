@@ -97,7 +97,7 @@ test()
 | 任何網路請求之前 | 最近之既存上層不是資料夾:上層為檔案(含間接)、懸空之連結或連結循環、讀不到狀態,或整條路徑無任何既存項目(如不存在之磁碟) | `invalid fp: must be under a folder` |
 | 下載完成後之寫入步驟 | 上層各段之名稱非法或過長、無寫入權限、唯讀(Windows)或被占用之目標、磁碟滿、下載期間路徑之種類改變 | `Error('write mp4 fail')` |
 
-寫入步驟之失敗不會留下寫一半之目標檔,既有之檔內容不變.`err.code` 只在系統錯誤時有值;下載期間路徑變為資料夾等情形 `err.code` 為 `undefined`.
+寫入步驟之失敗不會留下寫一半之目標檔,既有之檔內容不變.`err.code` 為系統錯誤碼;下載期間路徑變為資料夾者為 `EISDIR`,變為連結者為 `EINVAL`.於 Windows,上層資料夾之名稱為保留裝置名(如 `CON`、`NUL`)或以點、空白結尾者亦為寫入步驟之失敗,`err.code` 為 `undefined`.
 
 網址之憑證:本次請求過之網址(Reel 頁、轉址途中、影片網址)之查詢參數值與 `opt.cookie` 之值,於外來錯誤(網路錯誤、串流錯誤、伺服器之狀態文字)之訊息內以 `***` 取代(長度 4 字元以上者;值為 `true`、`false`、`null` 不取代).查詢值含 `@` 或 `;` 者,其片段(如參數名、網域)亦可能一併被遮;片段恰為 `true`、`false`、`null` 者(如 `?x=ab;true`)該字亦被取代.
 
@@ -129,6 +129,11 @@ test()
 ```
 
 ## Breaking changes
+Applies to the release after `1.0.93` (`wsemi` 1.9.128).
+
+* **`Error('write mp4 fail')` has a code when the kind of `fp` changed during the download**: `err.code` is `EISDIR` when it became a folder and `EINVAL` when it became a link (before: `undefined`).
+* **On Windows, parent folders with a reserved or trimmed name are refused.** If a parent folder in `fp` is a reserved device name (such as `CON` or `NUL`) or ends with a dot or a space, the call rejects with `Error('write mp4 fail')` without a code, after the download, and creates nothing (before: the video was written, to a folder that most programs cannot open or delete).
+
 Applies to releases after `1.0.74`.
 
 * **No cookie is built into the package.** If Facebook requires a logged-in session for a reel, pass your own cookie header string as `opt.cookie` (for example from an environment variable; do not put it in source code or version control). It is attached only to page requests whose host is `facebook.com` or one of its subdomains — never to `fb.watch`, the video file URL or any other host. A given but invalid value (not a non-empty string of printable ASCII characters) is rejected before any request with `invalid opt.cookie: must be a non-empty string of printable ASCII characters`.

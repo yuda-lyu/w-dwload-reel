@@ -87,7 +87,7 @@ const toWriteTarget = (fp) => {
  * @param {Object} [opt={}] 輸入設定物件，預設{}；undefined、null視為未給，其餘須為一般物件
  * @param {Function} [opt.funProg=null] 輸入回傳進度函數，傳入參數為prog代表進度百分比(0~100)、nn代表當前已下載bytes、na代表全部須下載bytes，預設null
  * @param {String} [opt.cookie=null] 輸入呼叫端自己的cookie標頭字串(非空且只含可印出之ASCII字元)，只附於主機為facebook.com(含子網域)之頁面請求，不送往fb.watch、影片下載網址或其他網域；未給(undefined、null)不送任何cookie，給了而無效即reject，預設null
- * @returns {Promise} 回傳Promise，resolve回傳'ok'，reject回傳錯誤訊息。請求過之網址之查詢參數值與opt.cookie(長度4以上者)於外來錯誤值中以***取代(持有agent、socket等共用連線資源之錯誤值回副本，該資源為'[Object]')。影片以原子寫入就位(同資料夾暫存檔再改名)，寫檔失敗時reject Error('write mp4 fail')(系統錯誤時系統錯誤碼在code，其餘code為undefined)，目標檔不會被寫成半檔、既有之檔不變
+ * @returns {Promise} 回傳Promise，resolve回傳'ok'，reject回傳錯誤訊息。請求過之網址之查詢參數值與opt.cookie(長度4以上者)於外來錯誤值中以***取代(持有agent、socket等共用連線資源之錯誤值回副本，該資源為'[Object]')。影片以原子寫入就位(同資料夾暫存檔再改名)，寫檔失敗時reject Error('write mp4 fail')(錯誤碼在code：系統錯誤碼，下載期間fp變為資料夾者為'EISDIR'、變為連結者為'EINVAL'；Windows上層資料夾之名稱為保留裝置名或以點、空白結尾者code為undefined)，目標檔不會被寫成半檔、既有之檔不變
  * @example
  * import fs from 'fs'
  * import WDwloadReel from './src/WDwloadReel.mjs'

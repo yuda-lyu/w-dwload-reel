@@ -71,7 +71,7 @@
 
 - 要求:影片以 wsemi `fsWriteBufferAtomic` 寫入(同資料夾暫存檔再改名就位),上層資料夾不存在由其建立(遞迴 `mkdir`,指向資料夾之 junction／連結照常寫入);結果以 `chkFsResult(r, 'write mp4 fail')` 檢查,失敗即 reject `Error('write mp4 fail')`(系統錯誤碼在 `err.code`).失敗時不得留下半檔或暫存檔,既有之檔內容不得改變,且不回報 `funProg` 100.
 - `fp` 為指向既存檔之符號連結者寫至所指之檔(改前經連結寫入之行為;原子寫入本身不經連結寫入其指向,故由 `toWriteTarget` 解析);懸空之連結於事前檢測拒收(R-FP-01),不於所指處建立項目.
-- 寫入步驟之失敗:系統錯誤者 `err.code` 有值;wsemi 回固定字串者(下載期間路徑變為資料夾、連結或其他非一般檔)`err.code` 為 `undefined`.
+- 寫入步驟之失敗之 `err.code`:系統錯誤碼;下載期間路徑變為資料夾者 `EISDIR`、變為連結或其他非一般檔者 `EINVAL`(wsemi 1.9.128 起,原為 `undefined`);Windows 上層資料夾之名稱為保留裝置名或以點、空白結尾者 `undefined`(wsemi 1.9.128 起拒寫,原照寫).
 - 站點全集:`git grep -n -E "writeFile|fsWrite|mkdir|fsCreateFolder" -- src`,寫檔僅 1 處(`fsWriteBufferAtomic`).
 - 測試:`test/unit-fp-write.test.mjs`〈建夾與寫入〉.
 
@@ -87,6 +87,7 @@
 - `fp` 指向之暫時狀態於事前檢測與寫入之間可能改變(檢測後才變成資料夾等),由寫入步驟以 `write mp4 fail` 回報.
 - 寫入失敗之清理為盡力而為:清除暫存檔失敗或行程中途被終止時,目標資料夾可能殘留 `*.tmp`(目標檔本身仍是原內容或完整新內容);套件不回報殘留清單.
 - 上層資料夾不存在時先建立再寫入;其後寫入失敗者,新建之空資料夾不移除.
+- Windows 上層資料夾之名稱為保留裝置名或以點、空白結尾者,wsemi 之 `fsChkFileTarget` 只判最末段而放行,至寫入步驟始失敗(整支影片已下載).
 - `Content-Length` 小於實際位元組數時,中段 `funProg` 之百分比可能在寫入前到達或超過 100(末值仍只在寫入成功後回報 100).
 - 真實之檔案符號連結行為(寫經連結、保留連結)未於本機驗證(Windows 無建立權限),僅以替身驗路由;FIFO、裝置檔、socket 之拒收亦只以替身驗(本機無 POSIX 環境).
 - 查詢參數值與 cookie 之遮蔽只取代長度 4 字元以上者(wsemi 對外錯誤清單之規則);無 `=` 之查詢段整段視為值;無法由本套件辨識之變形(如伺服器截段或另行編碼後回顯)不遮.
@@ -97,3 +98,5 @@
 ## 4. 破壞性變更紀錄
 
 `1.0.74` 之後之版本:套件不再內建任何 cookie(改由 `opt.cookie` 提供);`url` 收嚴(R-URL-01);轉址逐跳檢核(R-REDIRECT-01);`opt` 須為一般物件;`url` 無效之訊息由 `invalid url` 改為 `invalid url: must be a https url of facebook.com or fb.watch`;`fp` 事前檢測收嚴(R-FP-01),原訊息 `fp is not a string` 改為 `invalid fp: …`;寫檔失敗之 reject 由原生錯誤改為 `Error('write mp4 fail')`(R-WRITE-01);懸空連結、特殊檔與上層非資料夾之 `fp` 由下載後失敗改為請求前拒收(R-FP-01);外來錯誤值含請求網址之查詢參數值或 cookie 者改為遮蔽後之副本(R-MASK-01).最末段檔名超過 255 與取不到狀態之 `fp` 改為請求前拒收(新訊息 `invalid fp: file name too long`;過長檔名且上層為檔案時訊息亦為此)(R-FP-01);持有共用連線資源之外來錯誤值改回副本(R-MASK-01).詳見 README〈Breaking changes〉.
+
+`1.0.93` 之後之版本(wsemi 1.9.128):寫檔失敗之 `err.code` 於下載期間路徑變為資料夾、連結者由 `undefined` 改為 `EISDIR`、`EINVAL`;Windows 上層資料夾之名稱為保留裝置名或以點、空白結尾者由照寫改為寫檔失敗(R-WRITE-01).

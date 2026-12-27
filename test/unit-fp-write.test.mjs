@@ -415,7 +415,19 @@ describe('unit fp/write', function() {
             assert.deepStrictEqual(fs.readdirSync(d), [])
         })
 
-        it('下載期間fp變為資料夾: 以寫檔失敗reject(固定字串之失敗無err.code), 資料夾不受影響', async function() {
+        it('Windows上層資料夾之名稱為保留裝置名或以點、空白結尾: 以寫檔失敗reject(無err.code), 不建立任何項目', async function() {
+            if (process.platform !== 'win32') {
+                this.skip() //其他平台為一般名稱
+            }
+            const d = sub()
+            for (const n of ['CON', 'n.', 'n ']) {
+                await expectWriteFail(path.join(d, n, 'a.mp4'), [undefined])
+                fake.restore()
+            }
+            assert.deepStrictEqual(fs.readdirSync(d), [])
+        })
+
+        it('下載期間fp變為資料夾: 以寫檔失敗reject(err.code為EISDIR), 資料夾不受影響', async function() {
             const d = sub()
             const fp = path.join(d, 'late.mp4')
             fake = installFakeFetch((u) => {
@@ -428,7 +440,7 @@ describe('unit fp/write', function() {
             const progs = []
             const err = await rejection(WDwloadReel(PAGE, fp, { funProg: (p) => progs.push(p) }))
             assert.strictEqual(err.message, MSG_WRITE)
-            assert.strictEqual(err.code, undefined)
+            assert.strictEqual(err.code, 'EISDIR')
             assert.ok(!progs.includes(100))
             assert.deepStrictEqual(fs.readdirSync(fp), [])
         })
