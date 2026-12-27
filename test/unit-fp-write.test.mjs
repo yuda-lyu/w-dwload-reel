@@ -415,14 +415,13 @@ describe('unit fp/write', function() {
             assert.deepStrictEqual(fs.readdirSync(d), [])
         })
 
-        it('Windows上層資料夾之名稱為保留裝置名或以點、空白結尾: 以寫檔失敗reject(無err.code), 不建立任何項目', async function() {
+        it('Windows上層資料夾之名稱為保留裝置名或以點、空白結尾: 於請求前即拒, 不發任何請求, 不建立任何項目', async function() {
             if (process.platform !== 'win32') {
                 this.skip() //其他平台為一般名稱
             }
             const d = sub()
             for (const n of ['CON', 'n.', 'n ']) {
-                await expectWriteFail(path.join(d, n, 'a.mp4'), [undefined])
-                fake.restore()
+                await expectEarly(path.join(d, n, 'a.mp4'), 'invalid fp: must not contain a name that is reserved on Windows or ends with a dot or space')
             }
             assert.deepStrictEqual(fs.readdirSync(d), [])
         })
