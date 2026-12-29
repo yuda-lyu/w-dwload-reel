@@ -49,11 +49,14 @@
 import genPm from 'wsemi/src/genPm.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
-import cint from 'wsemi/src/cint.mjs'
+import evem from 'wsemi/src/evem.mjs'
+import evEmit from 'wsemi/src/evEmit.mjs'
+import htmlDecode from 'wsemi/src/htmlDecode.mjs'
 import fsChkFileTarget from 'wsemi/src/fsChkFileTarget.mjs'
 import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import fsWriteBufferAtomic from 'wsemi/src/fsWriteBufferAtomic.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import getDiag from 'wsemi/src/getDiag.mjs'
 import getDiagSecrets from 'wsemi/src/getDiagSecrets.mjs'
 import maskDiagErr from 'wsemi/src/maskDiagErr.mjs'
 
@@ -69,6 +72,44 @@ const DOMAINS_COOKIE = ['facebook.com']
 //REDIRECT_STATUS、REDIRECT_MAX, 頁面請求跟隨之轉址狀態碼與次數上限(同fetch規格)
 const REDIRECT_STATUS = [301, 302, 303, 307, 308]
 const REDIRECT_MAX = 20
+
+
+//PATTERNS_HD、PATTERNS_SD, 頁面內影片網址之樣式, 依序嘗試(帳本R-PARSE-01); 各樣式只取第一個命中, 其後者可能屬頁面內之其他影片
+const PATTERNS_HD = [
+    /"browser_native_hd_url":"([^"]*)"/,
+    /"playable_url_quality_hd":"([^"]*)"/,
+    /hd_src\s*:\s*"([^"]*)"/,
+]
+const PATTERNS_SD = [
+    /"browser_native_sd_url":"([^"]*)"/,
+    /"playable_url":"([^"]*)"/,
+    /sd_src\s*:\s*"([^"]*)"/,
+    /(?&lt;="src":")[^"]*(https:\/\/[^"]*)/,
+]
+
+
+//ESCAPES, 反斜線後為下列字母者所代表之字元(JS字串之單字元跳脫, JSON者為其子集)
+const ESCAPES = { b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' }
+
+
+//HEAD_LEN, 收到前若干位元組即判定是否為mp4(檔首之ftyp box, 實務上不逾百位元組)
+const HEAD_LEN = 256
+
+
+//BRANDS_VIDEO、BRANDS_OTHER, ftyp之品牌: 影片類; 非影片或非mp4者(圖片與圖片序列、JPEG 2000系、純音訊). 以已知清單處理, 未列者為不明品牌(帳本R-MP4-01)
+const BRANDS_VIDEO = [
+    'isom', 'iso2', 'iso3', 'iso4', 'iso5', 'iso6', 'iso7', 'iso8', 'iso9', 'mp41', 'mp42', 'mp4v', 'avc1',
+    'dash', 'cmfc', 'M4V ', 'MSNV', 'f4v ', '3gp4', '3gp5', '3gp6', '3g2a', 'qt  ',
+]
+const BRANDS_OTHER = [
+    'heic', 'heix', 'heim', 'heis', 'hevc', 'hevx', 'hevm', 'hevs', 'mif1', 'mif2', 'msf1', 'miaf', 'avif', 'avis', 'avci', 'avcs',
+    'vvic', 'vvis', 'jpeg', 'jpgs', 'jxl ', 'crx ', 'j2ki', 'j2ks', 'j2is', 'jp2 ', 'jpx ', 'jpxb', 'jpm ', 'mjp2', 'mj2s',
+    'M4A ', 'M4B ', 'M4P ', 'F4A ', 'F4B ', 'aax ', 'aaxc',
+]
+
+
+//MSG_PROG, funProg失敗時印出之固定訊息
+const MSG_PROG = '[w-dwload-reel] opt.funProg threw or rejected: the download is not affected, and only the first failure is reported'
 
 
 //inDomains, 主機是否為清單網域本身或其子網域
@@ -95,15 +136,9 @@ const toPageUrl = (v, base) => {
 const isCookie = (v) => isestr(v) &amp;&amp; v.trim() !== '' &amp;&amp; /^[\x20-\x7E]+$/.test(v)
 
 
-//toQueryUrls, 網址字串(含相對網址)之查詢字串改掛虛擬主機, 供getDiagSecrets之urls以queryValues 'all'取全部查詢值(直接給原網址者整串網址亦列為秘密而整個遮掉); 原字面與解析後字面兩種寫法皆掛
+//toQueryUrls, 網址字串(皆已確認可解析)之查詢字串改掛虛擬主機, 供getDiagSecrets之urls以queryValues 'all'取全部查詢值(直接給原網址者整串網址亦列為秘密而整個遮掉); 原字面與解析後字面兩種寫法皆掛
 const toQueryUrls = (s) => {
-    let list = [s.split('#')[0]]
-    try {
-        list.push(new URL(s).search)
-    }
-    catch (err) {
-        //解析不了者(相對網址等)只取原字面: 請求不會送出, 錯誤訊息只帶原字面
-    }
+    let list = [s.split('#')[0], new URL(s).search]
     return list.filter((q) => q.includes('?')).map((q) => `http://query.invalid/?${q.slice(q.indexOf('?') + 1)}`)
 }
 
@@ -112,14 +147,109 @@ const toQueryUrls = (s) => {
 const cookieValuesOf = (s) => s.split(';').map((p) => p.slice(p.indexOf('=') + 1).trim().replace(/^"|"$/g, ''))
 
 
-//toWriteTarget, fp為指向既存項目之符號連結者回其實際路徑(改前經連結寫入; 原子寫入本身不經連結寫入其指向), 其餘回原值
-const toWriteTarget = (fp) => {
+//isLink, 路徑本身是否為連結; 不存在者為false
+const isLink = (fp) => {
     try {
-        return fs.lstatSync(fp).isSymbolicLink() ? fs.realpathSync(fp) : fp
+        return fs.lstatSync(fp).isSymbolicLink()
     }
     catch (err) {
-        return fp
+        return false
     }
+}
+
+
+//getWriteTarget, 檢測fp並決定寫入之路徑(帳本R-FP-01、R-WRITE-01), 回{ msg, fpw }: msg為''代表可寫, 否則為固定訊息; fpw為寫入之路徑, fp為指向既存檔之連結者為其實際路徑(原子寫入本身不經連結寫入), 其實際路徑亦須通過同一檢測
+//  只於入口判定一次: 其後才變成連結之路徑由原子寫入拒收(EINVAL), 不跟進
+const getWriteTarget = (fp) => {
+    let msg = fsChkFileTarget(fp)
+    if (msg !== '' || !isLink(fp)) {
+        return { msg, fpw: fp }
+    }
+    try {
+        let fpw = fs.realpathSync(fp)
+        return { msg: fsChkFileTarget(fpw), fpw }
+    }
+    catch (err) {
+        return { msg: 'invalid fp: must be a file or not exist' } //取不到實際路徑: 無從確認寫至何處
+    }
+}
+
+
+//release, 放棄未讀完之回應本體(或其reader)以釋放連線; 不等待, 取消本身之失敗不影響結果
+const release = (body) => {
+    if (body) {
+        body.cancel().catch(() => {})
+    }
+}
+
+
+//decodeEntities, 解開頁面之HTML實體: 只解以分號結尾者(網址之'&amp;copy=1'等不是實體), 逐一解而不重掃, 故'&amp;amp;#x26;'只解一層
+const decodeEntities = (s) => s.replace(/&amp;(?:#\d+|#[xX][\da-fA-F]+|[a-zA-Z][\da-zA-Z]*);/g, (m) => htmlDecode(m))
+
+
+//unescapeJs, 解開JS字串內容之跳脫; 含不合法者(位數不足之\x與\u、逾上限之碼位、數字跳脫、結尾之反斜線)回null
+const unescapeJs = (s) => {
+    let ok = true
+    let r = s.replace(/\\(?:u\{([\da-fA-F]+)\}|u([\da-fA-F]{4})|x([\da-fA-F]{2})|([^ux\d]))?/g, (m, cp, u, x, c) => {
+        if (c !== undefined) {
+            return ESCAPES[c] || c
+        }
+        let n = parseInt(cp || u || x, 16)
+        if (!(n &lt;= 0x10FFFF)) { //無任何組命中者為NaN
+            ok = false
+            return ''
+        }
+        return String.fromCodePoint(n)
+    })
+    return ok ? r : null
+}
+
+
+//isHttp, 是否可解析為http或https之網址
+const isHttp = (s) => {
+    try {
+        return ['https:', 'http:'].includes(new URL(s).protocol)
+    }
+    catch (err) {
+        return false
+    }
+}
+
+
+//findVideoUrl, 依序嘗試各樣式, 回第一個解碼後為http(s)網址者(tab與換行依URL標準去除), 皆無則回''
+const findVideoUrl = (data, patterns) => {
+    for (let p of patterns) {
+        let m = data.match(p)
+        let v = m === null ? null : unescapeJs(m[1])
+        if (v === null) {
+            continue
+        }
+        v = v.replace(/[\t\r\n]/g, '')
+        if (isHttp(v)) {
+            return v
+        }
+    }
+    return ''
+}
+
+
+//isMp4Head, 檔首是否為mp4(ISO base media file format)之ftyp box且品牌屬影片: 主品牌為非影片類者否; 主品牌為影片類, 或相容品牌含影片類、或不含非影片類者是(不明品牌不判為無效)
+const isMp4Head = (buf) => {
+    let textAt = (i) => buf.toString('latin1', i, i + 4)
+    if (buf.length &lt; 12 || textAt(4) !== 'ftyp') {
+        return false
+    }
+    let brands = [textAt(8)]
+    if (BRANDS_OTHER.includes(brands[0])) {
+        return false
+    }
+
+    //相容品牌, 自第16位元組起(第12至15位元組為次版本)至該box結尾
+    let end = Math.min(buf.readUInt32BE(0), buf.length)
+    for (let i = 16; i + 4 &lt;= end; i += 4) {
+        brands.push(textAt(i))
+    }
+    return brands.some((b) => BRANDS_VIDEO.includes(b)) || !brands.some((b) => BRANDS_OTHER.includes(b))
 }
 
 
@@ -127,12 +257,13 @@ const toWriteTarget = (fp) => {
  * 下載Facebook Reel為mp4檔案至本機指定位置
  *
  * 本套件不內建任何cookie；需要登入狀態之頁面由呼叫端以opt.cookie提供自己的cookie。
+ * 影片內容於收到前256位元組時即判定是否為mp4(檔首ftyp box之品牌)，不合者停止下載並reject，不寫檔。
  * 頁面請求自行逐跳跟隨轉址(至多20次)，每一跳之目標皆須通過url之檢核，不合即reject且不向其發請求。
  *
  * @param {String} url 輸入Facebook Reel網址字串，須為https、主機為facebook.com或fb.watch(含子網域)且不帶帳號密碼；不合即reject，不發任何請求
- * @param {String} fp 輸入儲存video(*.mp4)檔案路徑字串。請求前檢測(同wsemi fsChkFileTarget)：須非空白、不含NUL、不以分隔字元結尾、最末段為合法之單一檔名〔各平台一律套Windows之規則〕且不超過255(Windows以UTF-16碼元計，其他平台以UTF-8位元組計)；既存者須為一般檔(資料夾、指向資料夾之連結、懸空連結、連結循環、FIFO、裝置檔皆拒)；不存在者其最近之既存上層須為資料夾(上層為檔案〔含間接〕、懸空連結或連結循環者拒)；讀不到狀態者(權限不足、被系統占用等)亦拒；Windows上各段資料夾之名稱為保留裝置名或以點、空白結尾者亦拒。不合即reject固定訊息，不發任何請求。上層資料夾不存在者自動建立(指向資料夾之junction、連結照常寫入)。上層各段之名稱非法或過長、無寫入權限、唯讀或被占用之目標、磁碟滿等只能於寫入時得知
+ * @param {String} fp 輸入儲存video(*.mp4)檔案路徑字串。請求前檢測(同wsemi fsChkFileTarget)：須非空白、不含NUL、不以分隔字元結尾、最末段為合法之單一檔名〔各平台一律套Windows之規則〕且不超過255(Windows以UTF-16碼元計，其他平台以UTF-8位元組計)；既存者須為一般檔(資料夾、指向資料夾之連結、懸空連結、連結循環、FIFO、裝置檔皆拒)；呼叫時為指向既存檔之連結者寫至其所指之檔，該檔之實際路徑亦須通過同一檢測；不存在者其最近之既存上層須為資料夾(上層為檔案〔含間接〕、懸空連結或連結循環者拒)；讀不到狀態者(權限不足、被系統占用等)亦拒；Windows上各段資料夾之名稱為保留裝置名或以點、空白結尾者亦拒。不合即reject固定訊息，不發任何請求。上層資料夾不存在者自動建立(指向資料夾之junction、連結照常寫入)。上層各段之名稱非法或過長、無寫入權限、唯讀或被占用之目標、磁碟滿等只能於寫入時得知
  * @param {Object} [opt={}] 輸入設定物件，預設{}；undefined、null視為未給，其餘須為一般物件
- * @param {Function} [opt.funProg=null] 輸入回傳進度函數，傳入參數為prog代表進度百分比(0~100)、nn代表當前已下載bytes、na代表全部須下載bytes，預設null
+ * @param {Function} [opt.funProg=null] 輸入回傳進度函數，傳入參數為prog代表進度百分比(0~100)、nn代表當前已下載bytes、na代表全部須下載bytes，Content-Length非純十進位數字或未提供者只於完成時回報一次，寫入成功後固定以(100, 實際bytes, 實際bytes)回報。不影響下載：拋錯或回傳之Promise被拒時，下載與其後之回報照常，每次下載只以console.log印出第1次之失敗(固定訊息，附遮蔽後之原錯誤)，故不能以拋錯中止下載，預設null
  * @param {String} [opt.cookie=null] 輸入呼叫端自己的cookie標頭字串(非空且只含可印出之ASCII字元)，只附於主機為facebook.com(含子網域)之頁面請求，不送往fb.watch、影片下載網址或其他網域；未給(undefined、null)不送任何cookie，給了而無效即reject，預設null
  * @returns {Promise} 回傳Promise，resolve回傳'ok'，reject回傳錯誤訊息。請求過之網址之查詢參數值與opt.cookie(長度4以上者)於外來錯誤值中以***取代(持有agent、socket等共用連線資源之錯誤值回副本，該資源為'[Object]')。影片以原子寫入就位(同資料夾暫存檔再改名)，寫檔失敗時reject Error('write mp4 fail')(錯誤碼在code：系統錯誤碼，下載期間fp變為資料夾者為'EISDIR'、變為連結者為'EINVAL')，目標檔不會被寫成半檔、既有之檔不變
  * @example
@@ -168,11 +299,11 @@ const toWriteTarget = (fp) => {
  *     .catch((err) => {
  *         console.log('catch', err)
  *     })
- * // prog 1.00% 23456 2345678
- * // prog 2.00% 46912 2345678
+ * // prog 0.19% 16384 8468825
+ * // prog 1.15% 98304 8468825
  * // ...
- * // prog 99.00% 2322221 2345678
- * // prog 100.00% 2345678 2345678
+ * // prog 99.00% 8468825 8468825
+ * // prog 100.00% 8468825 8468825
  * // len 8468825
  * // done: ./abc.mp4
  *
@@ -186,7 +317,7 @@ async function WDwloadReel(url, fp, opt = {}) {
     }
 
     //check, fp不可寫者先拒(先於任何請求, 免整支影片下載完才於寫檔時失敗), 訊息不帶值
-    let msgFp = fsChkFileTarget(fp)
+    let { msg: msgFp, fpw } = getWriteTarget(fp)
     if (msgFp !== '') {
         return Promise.reject(msgFp)
     }
@@ -196,7 +327,6 @@ async function WDwloadReel(url, fp, opt = {}) {
 
     //funProg
     let funProg = rd('funProg', null, isfun, 'a function', 'null')
-    let bFunProg = isfun(funProg)
 
     //cookie, 安全相關鍵: 給了而無效即拒(先於任何請求), 訊息不帶值
     let cookie = null
@@ -207,24 +337,28 @@ async function WDwloadReel(url, fp, opt = {}) {
         return Promise.reject(err.message)
     }
 
-    let isMp4 = (buf) => {
-        //mp4 magic: bytes 4..7 = 'ftyp' (ISO base media file type box), 再驗 bytes 8..11 為常見 mp4 brand, 排除 JPEG2000 等其他 ftyp 容器格式
-        if (buf.length &lt; 12) {
-            return false
-        }
-        if (buf.slice(4, 8).toString('ascii') !== 'ftyp') {
-            return false
-        }
-        let brand = buf.slice(8, 12).toString('ascii')
-        return ['isom', 'mp41', 'mp42', 'avc1', 'iso2', 'iso5', 'iso6', 'mp4v'].includes(brand)
-    }
-
     //sentUrls, 本次請求過之網址(各跳頁面網址與影片網址); 外來錯誤值交出前以其全部查詢參數值與cookie為秘密遮蔽(帳本R-MASK-01)
     let sentUrls = []
-    let maskOut = (v) => {
+    let getSecrets = () => {
         let values = cookie === null ? [] : [cookie, ...cookieValuesOf(cookie)]
-        return maskDiagErr(v, getDiagSecrets({ urls: sentUrls.flatMap(toQueryUrls), values }, { queryValues: 'all' }))
+        return getDiagSecrets({ urls: sentUrls.flatMap(toQueryUrls), values }, { queryValues: 'all' })
     }
+    let maskOut = (v) => maskDiagErr(v, getSecrets())
+
+    //emitProg, 回報進度: funProg拋出任何值或回傳之Promise被拒皆由evEmit攔下, 不影響下載與其後之回報(帳本R-PROG-01); 每次下載只印第1次之失敗, 所附之原錯誤經遮蔽
+    let diag = getDiag({ logDetail: true }, { secrets: getSecrets })
+    let told = false
+    let funError = (err) => {
+        if (!told) {
+            told = true
+            diag(MSG_PROG, undefined, () => err)
+        }
+    }
+    let ev = evem()
+    if (funProg !== null) {
+        ev.on('prog', (...args) => funProg(...args))
+    }
+    let emitProg = (...args) => evEmit(ev, 'prog', args, { funError })
 
     //external, 執行外來操作(請求、讀取回應), 失敗者以遮蔽後之值拋出(無可遮且不持有共用連線資源者為原物件)
     let external = async (fn) => {
@@ -268,9 +402,7 @@ async function WDwloadReel(url, fp, opt = {}) {
             if (location === null) {
                 return res
             }
-            if (res.body) {
-                await external(() => res.body.cancel())
-            }
+            release(res.body)
             if (hop >= REDIRECT_MAX) {
                 throw new Error('too many redirects')
             }
@@ -281,38 +413,32 @@ async function WDwloadReel(url, fp, opt = {}) {
         }
     }
 
-    let getRealData = async (u) => {
+    //getVideoUrl, 取頁面內之影片網址, 有hd者優先
+    let getVideoUrl = async (u) => {
 
         //pm
         let pm = genPm()
-
-        //parseString
-        let parseString = (string) => {
-            return JSON.parse(`{"text": "${string}"}`).text
-        }
 
         //fetch
         fetchPage(u)
             .then((res) => {
 
                 //check
-                if (!res.ok) throw new Error(`HTTP ${res.status} ${maskOut(res.statusText)}`)
+                if (!res.ok) {
+                    release(res.body)
+                    throw new Error(`HTTP ${res.status} ${maskOut(res.statusText)}`)
+                }
 
                 return external(() => res.text())
             })
             .then((data) => {
 
-                data = data.replace(/&amp;quot;/g, '"').replace(/&amp;amp;/g, '&amp;')
-                let sdMatch = data.match(/"browser_native_sd_url":"(.*?)"/) || data.match(/"playable_url":"(.*?)"/) || data.match(/sd_src\s*:\s*"([^"]*)"/) || data.match(/(?&lt;="src":")[^"]*(https:\/\/[^"]*)/)
-                let hdMatch = data.match(/"browser_native_hd_url":"(.*?)"/) || data.match(/"playable_url_quality_hd":"(.*?)"/) || data.match(/hd_src\s*:\s*"([^"]*)"/)
+                data = decodeEntities(data)
 
                 //check, 只取下載所需之欄位(標題、縮圖、長度等缺漏或格式不合不影響下載)
-                if (sdMatch &amp;&amp; sdMatch[1]) {
-                    let result = {
-                        sd: parseString(sdMatch[1]),
-                        hd: hdMatch &amp;&amp; hdMatch[1] ? parseString(hdMatch[1]) : '',
-                    }
-                    pm.resolve(result)
+                let v = findVideoUrl(data, PATTERNS_HD) || findVideoUrl(data, PATTERNS_SD)
+                if (v !== '') {
+                    pm.resolve(v)
                 }
                 else {
                     pm.reject('no video url found in page')
@@ -326,22 +452,14 @@ async function WDwloadReel(url, fp, opt = {}) {
         return pm
     }
 
-    //getRealData, 解析FB頁面取得mp4直連
-    let info
+    //target, 解析FB頁面取得mp4直連
+    let target
     try {
-        info = await getRealData(urlPage)
+        target = await getVideoUrl(urlPage)
     }
     catch (err) {
         return Promise.reject(err)
     }
-
-    //check, 須有hd或sd其中之一
-    if (!info.hd &amp;&amp; !info.sd) {
-        return Promise.reject('can not get hd/sd mp4 url (reel may be private/deleted/FB changed)')
-    }
-
-    //target, 優先hd
-    let target = info.hd || info.sd
 
     //fetch
     sentUrls.push(target)
@@ -355,52 +473,69 @@ async function WDwloadReel(url, fp, opt = {}) {
 
     //check
     if (!res.ok) {
+        release(res.body)
         return Promise.reject(`HTTP ${res.status} ${maskOut(res.statusText)}`)
     }
 
-    //total, Content-Length未必提供, 取不到視為0(中段不觸發funProg, 最後仍補100%)
-    let total = cint(res.headers.get('content-length'))
+    //check, 204、205等成功而沒有本體之回應
+    if (!res.body) {
+        return Promise.reject('video response has no body')
+    }
+
+    //total, Content-Length未必提供, 只收純十進位數字之安全整數, 其餘視為未知之0(中段不觸發funProg, 最後仍補100%)
+    let cl = res.headers.get('content-length')
+    let total = /^\d+$/.test(cl) &amp;&amp; Number.isSafeInteger(Number(cl)) ? Number(cl) : 0
 
     //讀取串流並計算進度
     let reader = res.body.getReader()
     let chunks = []
     let received = 0
     let progPre = -1
-    while (true) {
-        let { done, value } = await external(() => reader.read())
-        if (done) {
-            break
-        }
-        chunks.push(value)
-        received += value.length
+    let headChecked = false
+    try {
+        while (true) {
+            let { done, value } = await external(() => reader.read())
+            if (!done) {
+                chunks.push(value)
+                received += value.length
+            }
 
-        //funProg, 整數百分比變動才觸發避免高頻
-        if (bFunProg &amp;&amp; total > 0) {
-            let prog = (received / total) * 99 //預留1%給最後寫入完成補足
-            let progInt = Math.floor(prog)
-            if (progInt > progPre) {
-                progPre = progInt
-                funProg(prog, received, total)
+            //check mp4 head, 避免HTML錯誤頁面或非mp4回應被當mp4寫入; 收到HEAD_LEN即判(不足者收完才判), 不合者不下載其餘
+            if (!headChecked &amp;&amp; (done || received >= HEAD_LEN)) {
+                headChecked = true
+                let head = Buffer.concat(chunks).subarray(0, HEAD_LEN)
+                if (!isMp4Head(head)) {
+                    throw `downloaded but not valid mp4 (first 16 bytes: ${head.toString('hex', 0, 16)})` // eslint-disable-line no-throw-literal
+                }
+            }
+            if (done) {
+                break
+            }
+
+            //funProg, 整數百分比變動才觸發避免高頻
+            if (total > 0) {
+                let prog = Math.min(received / total * 99, 99) //預留1%給最後寫入完成補足; Content-Length小於實際大小者亦不逾99
+                let progInt = Math.floor(prog)
+                if (progInt > progPre) {
+                    progPre = progInt
+                    emitProg(prog, received, total)
+                }
             }
         }
+    }
+    catch (err) {
+        release(reader)
+        return Promise.reject(err)
     }
 
     //buf
     let buf = Buffer.concat(chunks)
 
-    //check mp4 magic, 避免HTML錯誤頁面或非mp4回應被當mp4寫入
-    if (!isMp4(buf)) {
-        return Promise.reject(`downloaded but not valid mp4 (first 16 bytes: ${buf.slice(0, 16).toString('hex')})`)
-    }
-
     //write, 原子寫入: 上層資料夾不存在即遞迴建立(跟進連結), 失敗不留半檔、不動既有之檔; 建夾與寫入之結果一併檢查
-    chkFsResult(fsWriteBufferAtomic(toWriteTarget(fp), buf), 'write mp4 fail')
+    chkFsResult(fsWriteBufferAtomic(fpw, buf), 'write mp4 fail')
 
-    //funProg, 最終補100%(涵蓋無Content-Length時中段未觸發的情況)
-    if (bFunProg) {
-        let na = total || buf.length
-        funProg(100, na, na)
-    }
+    //funProg, 最終補100%(涵蓋無Content-Length時中段未觸發的情況), 大小為實際位元組數
+    emitProg(100, buf.length, buf.length)
 
     return 'ok'
 }
@@ -421,7 +556,7 @@ export default WDwloadReel
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 07:07:36 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 23:50:21 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
