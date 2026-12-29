@@ -38,3 +38,9 @@
 - Node 24 內建 `fetch`:串流中途斷線之錯誤(`TypeError: terminated`)不帶網址;但相對網址(`Failed to parse URL from …`)與帶帳密之網址(`Request cannot be constructed …`)之訊息帶整個網址含查詢參數;狀態文字由伺服器決定,可回顯請求目標與 cookie.
 - wsemi `getDiagSecrets({ urls })` 只把名稱像憑證之查詢鍵(如 `token`)之值列入對外清單,簽章類鍵(`oh`、`oe`)不列;要遮全部查詢值須自行抽出後以 `values` 傳入.`values` 長度未滿 4 者不列(wsemi 之規則).`urlParse` 只取 `=` 後第一段,不適用於抽取秘密.
 - 同一測試內兩次安裝全域替身(如假 `fetch`)而只靠 `afterEach` 卸最後一個,會把前一個留在 `globalThis`,後續他檔之案得到假回應而非自己的伺服器(症狀像產品壞了).各次安裝各自以 `finally` 卸除.
+
+## 2026-12-30 取消下載
+
+- 內建 `fetch` 收到之 `signal`,請求正常結束後仍留有監聽(Node 26 以同一 signal 完成 5 次請求後量得 1 個);要供多次下載共用,須另建中止器轉接,落定時移除自己之監聽.
+- 中止不保證其後之讀取會拋錯:內容已全數到達而串流已結束者,`reader.read()` 照常回報結束,只靠 `fetch` 之 `signal` 會把已取消之檔寫入.真實連線無法確定造出此時序,以 `new Response(buffer)` 之替身釘住.
+- 取消之失敗值須於單一處換回 `signal.reason`:中途之錯誤值會經遮蔽成為副本,或被併入固定訊息(`fetch mp4 fail: …`),逐處判斷容易漏.

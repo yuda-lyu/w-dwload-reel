@@ -52,6 +52,13 @@
 - 單一擁有者:`emitProg`(wsemi `evEmit`,錯誤交 `funError`).站點全集:`git grep -n -E "emitProg\(|funProg\(" -- src` 之程式碼共 3 處:呼叫端函數之唯一呼叫(`ev.on` 內)、中段回報、末次回報.
 - 測試:`test/unit-progress.test.mjs`.
 
+### R-ABORT-01 取消下載
+
+- 要求:`opt.signal`(`AbortSignal`)於寫檔之前中止即取消:停止請求並釋放連線、不再回報、不寫檔、既有之檔不變,reject 值恰為 `signal.reason`(不包裝、不遮蔽).呼叫時已中止者不發任何請求、不建資料夾;寫檔之後才中止者不影響結果.給了而非 `AbortSignal`(含讀取即拋錯)reject `invalid opt.signal: must be an AbortSignal`,先於任何請求;`undefined`、`null` 視為未給.介面同 w-dwload-file 之同名選項.
+- 作法:`WDwloadReel` 另建本次之中止器 `ac` 交給 `dwloadReel`,落定即移除 `signal` 上之監聽.不把 `signal` 直接交給 `fetch`:請求結束後仍會在其上留監聽.失敗值換成 `signal.reason` 只在 `WDwloadReel` 一處.
+- 站點全集:`git grep -n "signal" -- src`:請求 2 處(頁面、影片)皆帶 `signal`;讀取影片內容後 1 處 `throwIfAborted`(內容已全數到達而串流已結束者,中止不使讀取拋錯).新增請求或等待時須一併帶入.
+- 測試:`test/api-signal.test.mjs`.
+
 ### R-MP4-01 檔首判定
 
 - 要求:收到前 `HEAD_LEN`(256)位元組即判定(不足者收完才判),不合者停止下載、不寫檔,reject `downloaded but not valid mp4 (first 16 bytes: …)`.第 5 至 8 位元組須逐位元組等於 `ftyp`(以 `latin1` 比對,不得用會丟最高位元之 `ascii`),且主品牌完整(至少 12 位元組).
@@ -113,7 +120,6 @@
 
 ## 3. 已知限制
 
-- 不能中途取消下載:`funProg` 之拋錯不再中止下載(R-PROG-01),本套件沒有取消用之選項.
 - 同一樣式於頁面內出現多次時只看第一個;第一個無效而其後有效者不採用(R-PARSE-01).
 - 品牌以清單處理(R-MP4-01):清單外之圖片或音訊品牌會被當成不明而收下.
 - `fp` 之檔名規則各平台一律套 Windows 嚴格規則:POSIX 上含 `<>:"|?*`、尾端點或空白、或為保留裝置名之檔名被拒收;連結所指之檔之實際路徑亦同.

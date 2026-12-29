@@ -26,7 +26,7 @@ A download tool for fb reel.
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WDwloadReel | url, fp, [opt], [opt.funProg], [opt.cookie] | 下載Facebook Reel為mp4檔案至本機指定位置 |
+| WDwloadReel | url, fp, [opt], [opt.funProg], [opt.cookie], [opt.signal] | 下載Facebook Reel為mp4檔案至本機指定位置 |
 
 <!-- wpt:api:end -->
 
@@ -107,7 +107,16 @@ test()
 
 影片之檢核:收到前 256 位元組時判定檔首之 `ftyp` 品牌,不合者停止下載並 reject `downloaded but not valid mp4 (first 16 bytes: …)`,不寫檔.影片類之品牌(`isom`、`iso2`～`iso9`、`mp41`、`mp42`、`avc1`、`dash`、`M4V ` 等)與不明品牌收;圖片與圖片序列(`heic`、`mif1`、`avif` 等)、JPEG 2000 系、純音訊(`M4A ` 等)拒.成功而沒有本體之回應(204、205)reject `video response has no body`.
 
-進度回呼 `opt.funProg(prog, nn, na)`:中段之 `prog` 為已下載量/總量 × 99(至多 99),寫入成功後固定以 `(100, 實際位元組數, 實際位元組數)` 回報.回應沒有 `Content-Length`,或其值不是純十進位數字者,只有最後一次.`funProg` 只供觀察,不影響下載:其拋錯或回傳之 Promise 被拒時,下載與其後之回報照常,成功時仍 resolve `'ok'`;每次下載只以 `console.log` 印出第 1 次之失敗(固定訊息,附遮蔽後之原錯誤).因此不能以拋錯中止下載.
+進度回呼 `opt.funProg(prog, nn, na)`:中段之 `prog` 為已下載量/總量 × 99(至多 99),寫入成功後固定以 `(100, 實際位元組數, 實際位元組數)` 回報.回應沒有 `Content-Length`,或其值不是純十進位數字者,只有最後一次.`funProg` 只供觀察,不影響下載:其拋錯或回傳之 Promise 被拒時,下載與其後之回報照常,成功時仍 resolve `'ok'`;每次下載只以 `console.log` 印出第 1 次之失敗(固定訊息,附遮蔽後之原錯誤).因此不能以拋錯中止下載,取消請用 `opt.signal`.
+
+取消下載 `opt.signal`(`AbortSignal`):寫檔之前中止即取消,停止請求並釋放連線、不再回報進度、不寫檔且既有之檔不變,reject 值為 `signal.reason`(原值;`abort()` 未給者為名稱 `AbortError` 之錯誤).呼叫時已中止者不發任何請求;寫檔之後才中止者不影響結果.同一 signal 可供多次下載共用.給了而非 `AbortSignal` 者於任何請求之前 reject `invalid opt.signal: must be an AbortSignal`.
+
+```js
+let ac = new AbortController()
+let timer = setTimeout(() => ac.abort(), 60000) //逾1分鐘即取消
+await WDwloadReel(url, './abc.mp4', { signal: ac.signal })
+    .finally(() => clearTimeout(timer))
+```
 
 網址之憑證:本次請求過之網址(Reel 頁、轉址途中、影片網址)之查詢參數值與 `opt.cookie` 之值,於外來錯誤(網路錯誤、串流錯誤、伺服器之狀態文字、`funProg` 拋出而印出者)之訊息內以 `***` 取代(長度 4 字元以上者).查詢參數值為 `true`、`false`、`null` 者不取代;cookie 之值沒有此例外.查詢值含 `@` 或 `;` 者,其片段(如參數名、網域)亦可能一併被遮;片段恰為 `true`、`false`、`null` 者(如 `?x=ab;true`)該字亦被取代.
 

@@ -49,6 +49,7 @@
 import genPm from 'wsemi/src/genPm.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import isAbortSignal from 'wsemi/src/isAbortSignal.mjs'
 import evem from 'wsemi/src/evem.mjs'
 import evEmit from 'wsemi/src/evEmit.mjs'
 import htmlDecode from 'wsemi/src/htmlDecode.mjs'
@@ -253,6 +254,214 @@ const isMp4Head = (buf) => {
 }
 
 
+//dwloadReel, 下載本體: 輸入皆已檢測; signal中止後之失敗值由呼叫端換為其reason
+async function dwloadReel(urlPage, fpw, { funProg, cookie, signal }) {
+
+    //sentUrls, 本次請求過之網址(各跳頁面網址與影片網址); 外來錯誤值交出前以其全部查詢參數值與cookie為秘密遮蔽(帳本R-MASK-01)
+    let sentUrls = []
+    let getSecrets = () => {
+        let values = cookie === null ? [] : [cookie, ...cookieValuesOf(cookie)]
+        return getDiagSecrets({ urls: sentUrls.flatMap(toQueryUrls), values }, { queryValues: 'all' })
+    }
+    let maskOut = (v) => maskDiagErr(v, getSecrets())
+
+    //emitProg, 回報進度: funProg拋出任何值或回傳之Promise被拒皆由evEmit攔下, 不影響下載與其後之回報(帳本R-PROG-01); 每次下載只印第1次之失敗, 所附之原錯誤經遮蔽
+    let diag = getDiag({ logDetail: true }, { secrets: getSecrets })
+    let told = false
+    let funError = (err) => {
+        if (!told) {
+            told = true
+            diag(MSG_PROG, undefined, () => err)
+        }
+    }
+    let ev = evem()
+    if (funProg !== null) {
+        ev.on('prog', (...args) => funProg(...args))
+    }
+    let emitProg = (...args) => evEmit(ev, 'prog', args, { funError })
+
+    //external, 執行外來操作(請求、讀取回應), 失敗者以遮蔽後之值拋出(無可遮且不持有共用連線資源者為原物件)
+    let external = async (fn) => {
+        try {
+            return await fn()
+        }
+        catch (err) {
+            throw maskOut(err)
+        }
+    }
+
+    //fetchPage, 逐跳自行跟隨轉址(redirect:'manual'): 每跳之目標皆經toPageUrl檢核, cookie只附於DOMAINS_COOKIE之請求
+    let fetchPage = async (u) => {
+
+        //headers, 參數與解析機制來源: https://github.com/victorsouzaleal/fb-downloader-scrapper/blob/main/src/facebook.ts
+        let headersBase = {
+            'sec-fetch-user': '?1',
+            'sec-ch-ua-mobile': '?0',
+            'sec-fetch-site': 'none',
+            'sec-fetch-dest': 'document',
+            'sec-fetch-mode': 'navigate',
+            'cache-control': 'max-age=0',
+            'authority': 'www.facebook.com',
+            'upgrade-insecure-requests': '1',
+            'accept-language': 'en-GB,en;q=0.9,tr-TR;q=0.8,tr;q=0.7,en-US;q=0.6',
+            'sec-ch-ua': '"Google Chrome";v="89", "Chromium";v="89", ";Not A Brand";v="99"',
+            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/89.0.4389.114 Safari/537.36',
+            'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9'
+        }
+
+        for (let hop = 0; ; hop++) {
+            let headers = { ...headersBase }
+            if (cookie !== null &amp;&amp; inDomains(u.hostname, DOMAINS_COOKIE)) {
+                headers.cookie = cookie
+            }
+            sentUrls.push(u.href)
+            let res = await external(() => fetch(u.href, { headers, redirect: 'manual', signal }))
+
+            //location, 非轉址或轉址而無Location者原樣回傳(由呼叫端依狀態碼處理)
+            let location = REDIRECT_STATUS.includes(res.status) ? res.headers.get('location') : null
+            if (location === null) {
+                return res
+            }
+            release(res.body)
+            if (hop >= REDIRECT_MAX) {
+                throw new Error('too many redirects')
+            }
+            u = toPageUrl(location, u)
+            if (u === null) {
+                throw new Error('redirect target is not a https url of facebook.com or fb.watch')
+            }
+        }
+    }
+
+    //getVideoUrl, 取頁面內之影片網址, 有hd者優先
+    let getVideoUrl = async (u) => {
+
+        //pm
+        let pm = genPm()
+
+        //fetch
+        fetchPage(u)
+            .then((res) => {
+
+                //check
+                if (!res.ok) {
+                    release(res.body)
+                    throw new Error(`HTTP ${res.status} ${maskOut(res.statusText)}`)
+                }
+
+                return external(() => res.text())
+            })
+            .then((data) => {
+
+                data = decodeEntities(data)
+
+                //check, 只取下載所需之欄位(標題、縮圖、長度等缺漏或格式不合不影響下載)
+                let v = findVideoUrl(data, PATTERNS_HD) || findVideoUrl(data, PATTERNS_SD)
+                if (v !== '') {
+                    pm.resolve(v)
+                }
+                else {
+                    pm.reject('no video url found in page')
+                }
+
+            })
+            .catch((err) => {
+                pm.reject(err)
+            })
+
+        return pm
+    }
+
+    //target, 解析FB頁面取得mp4直連
+    let target
+    try {
+        target = await getVideoUrl(urlPage)
+    }
+    catch (err) {
+        return Promise.reject(err)
+    }
+
+    //fetch
+    sentUrls.push(target)
+    let res
+    try {
+        res = await external(() => fetch(target, { signal }))
+    }
+    catch (err) {
+        return Promise.reject(`fetch mp4 fail: ${err.message}`)
+    }
+
+    //check
+    if (!res.ok) {
+        release(res.body)
+        return Promise.reject(`HTTP ${res.status} ${maskOut(res.statusText)}`)
+    }
+
+    //check, 204、205等成功而沒有本體之回應
+    if (!res.body) {
+        return Promise.reject('video response has no body')
+    }
+
+    //total, Content-Length未必提供, 只收純十進位數字之安全整數, 其餘視為未知之0(中段不觸發funProg, 最後仍補100%)
+    let cl = res.headers.get('content-length')
+    let total = /^\d+$/.test(cl) &amp;&amp; Number.isSafeInteger(Number(cl)) ? Number(cl) : 0
+
+    //讀取串流並計算進度
+    let reader = res.body.getReader()
+    let chunks = []
+    let received = 0
+    let progPre = -1
+    let headChecked = false
+    try {
+        while (true) {
+            let { done, value } = await external(() => reader.read())
+            signal.throwIfAborted() //內容已全數到達者, 中止後仍會讀到結束而不拋錯: 於此停下, 不寫檔
+            if (!done) {
+                chunks.push(value)
+                received += value.length
+            }
+
+            //check mp4 head, 避免HTML錯誤頁面或非mp4回應被當mp4寫入; 收到HEAD_LEN即判(不足者收完才判), 不合者不下載其餘
+            if (!headChecked &amp;&amp; (done || received >= HEAD_LEN)) {
+                headChecked = true
+                let head = Buffer.concat(chunks).subarray(0, HEAD_LEN)
+                if (!isMp4Head(head)) {
+                    throw `downloaded but not valid mp4 (first 16 bytes: ${head.toString('hex', 0, 16)})` // eslint-disable-line no-throw-literal
+                }
+            }
+            if (done) {
+                break
+            }
+
+            //funProg, 整數百分比變動才觸發避免高頻
+            if (total > 0) {
+                let prog = Math.min(received / total * 99, 99) //預留1%給最後寫入完成補足; Content-Length小於實際大小者亦不逾99
+                let progInt = Math.floor(prog)
+                if (progInt > progPre) {
+                    progPre = progInt
+                    emitProg(prog, received, total)
+                }
+            }
+        }
+    }
+    catch (err) {
+        release(reader)
+        return Promise.reject(err)
+    }
+
+    //buf
+    let buf = Buffer.concat(chunks)
+
+    //write, 原子寫入: 上層資料夾不存在即遞迴建立(跟進連結), 失敗不留半檔、不動既有之檔; 建夾與寫入之結果一併檢查
+    chkFsResult(fsWriteBufferAtomic(fpw, buf), 'write mp4 fail')
+
+    //funProg, 最終補100%(涵蓋無Content-Length時中段未觸發的情況), 大小為實際位元組數
+    emitProg(100, buf.length, buf.length)
+
+    return 'ok'
+}
+
+
 /**
  * 下載Facebook Reel為mp4檔案至本機指定位置
  *
@@ -263,9 +472,10 @@ const isMp4Head = (buf) => {
  * @param {String} url 輸入Facebook Reel網址字串，須為https、主機為facebook.com或fb.watch(含子網域)且不帶帳號密碼；不合即reject，不發任何請求
  * @param {String} fp 輸入儲存video(*.mp4)檔案路徑字串。請求前檢測(同wsemi fsChkFileTarget)：須非空白、不含NUL、不以分隔字元結尾、最末段為合法之單一檔名〔各平台一律套Windows之規則〕且不超過255(Windows以UTF-16碼元計，其他平台以UTF-8位元組計)；既存者須為一般檔(資料夾、指向資料夾之連結、懸空連結、連結循環、FIFO、裝置檔皆拒)；呼叫時為指向既存檔之連結者寫至其所指之檔，該檔之實際路徑亦須通過同一檢測；不存在者其最近之既存上層須為資料夾(上層為檔案〔含間接〕、懸空連結或連結循環者拒)；讀不到狀態者(權限不足、被系統占用等)亦拒；Windows上各段資料夾之名稱為保留裝置名或以點、空白結尾者亦拒。不合即reject固定訊息，不發任何請求。上層資料夾不存在者自動建立(指向資料夾之junction、連結照常寫入)。上層各段之名稱非法或過長、無寫入權限、唯讀或被占用之目標、磁碟滿等只能於寫入時得知
  * @param {Object} [opt={}] 輸入設定物件，預設{}；undefined、null視為未給，其餘須為一般物件
- * @param {Function} [opt.funProg=null] 輸入回傳進度函數，傳入參數為prog代表進度百分比(0~100)、nn代表當前已下載bytes、na代表全部須下載bytes，Content-Length非純十進位數字或未提供者只於完成時回報一次，寫入成功後固定以(100, 實際bytes, 實際bytes)回報。不影響下載：拋錯或回傳之Promise被拒時，下載與其後之回報照常，每次下載只以console.log印出第1次之失敗(固定訊息，附遮蔽後之原錯誤)，故不能以拋錯中止下載，預設null
+ * @param {Function} [opt.funProg=null] 輸入回傳進度函數，傳入參數為prog代表進度百分比(0~100)、nn代表當前已下載bytes、na代表全部須下載bytes，Content-Length非純十進位數字或未提供者只於完成時回報一次，寫入成功後固定以(100, 實際bytes, 實際bytes)回報。不影響下載：拋錯或回傳之Promise被拒時，下載與其後之回報照常，每次下載只以console.log印出第1次之失敗(固定訊息，附遮蔽後之原錯誤)，故不能以拋錯中止下載(取消用opt.signal)，預設null
  * @param {String} [opt.cookie=null] 輸入呼叫端自己的cookie標頭字串(非空且只含可印出之ASCII字元)，只附於主機為facebook.com(含子網域)之頁面請求，不送往fb.watch、影片下載網址或其他網域；未給(undefined、null)不送任何cookie，給了而無效即reject，預設null
- * @returns {Promise} 回傳Promise，resolve回傳'ok'，reject回傳錯誤訊息。請求過之網址之查詢參數值與opt.cookie(長度4以上者)於外來錯誤值中以***取代(持有agent、socket等共用連線資源之錯誤值回副本，該資源為'[Object]')。影片以原子寫入就位(同資料夾暫存檔再改名)，寫檔失敗時reject Error('write mp4 fail')(錯誤碼在code：系統錯誤碼，下載期間fp變為資料夾者為'EISDIR'、變為連結者為'EINVAL')，目標檔不會被寫成半檔、既有之檔不變
+ * @param {AbortSignal} [opt.signal=null] 輸入取消下載用之AbortSignal。寫檔之前中止即取消：停止請求並釋放連線、不再回報進度、不寫檔且既有之檔不變，reject值為signal.reason(原值，abort()未給者為名稱'AbortError'之DOMException)；呼叫時已中止者不發任何請求。寫檔之後(含最後一次進度回報內)才中止者不影響結果。落定後不在signal上留監聽，可供多次下載共用。給了而非AbortSignal即reject 'invalid opt.signal: must be an AbortSignal'，預設null
+ * @returns {Promise} 回傳Promise，resolve回傳'ok'，reject回傳錯誤訊息，由opt.signal取消者為其reason。請求過之網址之查詢參數值與opt.cookie(長度4以上者)於外來錯誤值中以***取代(持有agent、socket等共用連線資源之錯誤值回副本，該資源為'[Object]')。影片以原子寫入就位(同資料夾暫存檔再改名)，寫檔失敗時reject Error('write mp4 fail')(錯誤碼在code：系統錯誤碼，下載期間fp變為資料夾者為'EISDIR'、變為連結者為'EINVAL')，目標檔不會被寫成半檔、既有之檔不變
  * @example
  * import fs from 'fs'
  * import WDwloadReel from './src/WDwloadReel.mjs'
@@ -337,207 +547,31 @@ async function WDwloadReel(url, fp, opt = {}) {
         return Promise.reject(err.message)
     }
 
-    //sentUrls, 本次請求過之網址(各跳頁面網址與影片網址); 外來錯誤值交出前以其全部查詢參數值與cookie為秘密遮蔽(帳本R-MASK-01)
-    let sentUrls = []
-    let getSecrets = () => {
-        let values = cookie === null ? [] : [cookie, ...cookieValuesOf(cookie)]
-        return getDiagSecrets({ urls: sentUrls.flatMap(toQueryUrls), values }, { queryValues: 'all' })
-    }
-    let maskOut = (v) => maskDiagErr(v, getSecrets())
-
-    //emitProg, 回報進度: funProg拋出任何值或回傳之Promise被拒皆由evEmit攔下, 不影響下載與其後之回報(帳本R-PROG-01); 每次下載只印第1次之失敗, 所附之原錯誤經遮蔽
-    let diag = getDiag({ logDetail: true }, { secrets: getSecrets })
-    let told = false
-    let funError = (err) => {
-        if (!told) {
-            told = true
-            diag(MSG_PROG, undefined, () => err)
-        }
-    }
-    let ev = evem()
-    if (funProg !== null) {
-        ev.on('prog', (...args) => funProg(...args))
-    }
-    let emitProg = (...args) => evEmit(ev, 'prog', args, { funError })
-
-    //external, 執行外來操作(請求、讀取回應), 失敗者以遮蔽後之值拋出(無可遮且不持有共用連線資源者為原物件)
-    let external = async (fn) => {
-        try {
-            return await fn()
-        }
-        catch (err) {
-            throw maskOut(err)
-        }
-    }
-
-    //fetchPage, 逐跳自行跟隨轉址(redirect:'manual'): 每跳之目標皆經toPageUrl檢核, cookie只附於DOMAINS_COOKIE之請求
-    let fetchPage = async (u) => {
-
-        //headers, 參數與解析機制來源: https://github.com/victorsouzaleal/fb-downloader-scrapper/blob/main/src/facebook.ts
-        let headersBase = {
-            'sec-fetch-user': '?1',
-            'sec-ch-ua-mobile': '?0',
-            'sec-fetch-site': 'none',
-            'sec-fetch-dest': 'document',
-            'sec-fetch-mode': 'navigate',
-            'cache-control': 'max-age=0',
-            'authority': 'www.facebook.com',
-            'upgrade-insecure-requests': '1',
-            'accept-language': 'en-GB,en;q=0.9,tr-TR;q=0.8,tr;q=0.7,en-US;q=0.6',
-            'sec-ch-ua': '"Google Chrome";v="89", "Chromium";v="89", ";Not A Brand";v="99"',
-            'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/89.0.4389.114 Safari/537.36',
-            'accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9'
-        }
-
-        for (let hop = 0; ; hop++) {
-            let headers = { ...headersBase }
-            if (cookie !== null &amp;&amp; inDomains(u.hostname, DOMAINS_COOKIE)) {
-                headers.cookie = cookie
-            }
-            sentUrls.push(u.href)
-            let res = await external(() => fetch(u.href, { headers, redirect: 'manual' }))
-
-            //location, 非轉址或轉址而無Location者原樣回傳(由呼叫端依狀態碼處理)
-            let location = REDIRECT_STATUS.includes(res.status) ? res.headers.get('location') : null
-            if (location === null) {
-                return res
-            }
-            release(res.body)
-            if (hop >= REDIRECT_MAX) {
-                throw new Error('too many redirects')
-            }
-            u = toPageUrl(location, u)
-            if (u === null) {
-                throw new Error('redirect target is not a https url of facebook.com or fb.watch')
-            }
-        }
-    }
-
-    //getVideoUrl, 取頁面內之影片網址, 有hd者優先
-    let getVideoUrl = async (u) => {
-
-        //pm
-        let pm = genPm()
-
-        //fetch
-        fetchPage(u)
-            .then((res) => {
-
-                //check
-                if (!res.ok) {
-                    release(res.body)
-                    throw new Error(`HTTP ${res.status} ${maskOut(res.statusText)}`)
-                }
-
-                return external(() => res.text())
-            })
-            .then((data) => {
-
-                data = decodeEntities(data)
-
-                //check, 只取下載所需之欄位(標題、縮圖、長度等缺漏或格式不合不影響下載)
-                let v = findVideoUrl(data, PATTERNS_HD) || findVideoUrl(data, PATTERNS_SD)
-                if (v !== '') {
-                    pm.resolve(v)
-                }
-                else {
-                    pm.reject('no video url found in page')
-                }
-
-            })
-            .catch((err) => {
-                pm.reject(err)
-            })
-
-        return pm
-    }
-
-    //target, 解析FB頁面取得mp4直連
-    let target
+    //signal, 給了而無效即拒(當成未給即無法取消)
+    let signal = null
     try {
-        target = await getVideoUrl(urlPage)
+        signal = rd.strict('signal', null, isAbortSignal, 'an AbortSignal')
     }
     catch (err) {
-        return Promise.reject(err)
+        return Promise.reject(err.message)
+    }
+    if (signal?.aborted) {
+        return Promise.reject(signal.reason)
     }
 
-    //fetch
-    sentUrls.push(target)
-    let res
+    //ac, 本次下載自己之中止器, 隨signal中止; signal不直接交給fetch(請求結束後仍會在其上留監聽), 落定即移除本處之監聽
+    let ac = new AbortController()
+    let onAbort = () => ac.abort()
+    signal?.addEventListener('abort', onAbort)
     try {
-        res = await external(() => fetch(target))
+        return await dwloadReel(urlPage, fpw, { funProg, cookie, signal: ac.signal })
     }
     catch (err) {
-        return Promise.reject(`fetch mp4 fail: ${err.message}`)
+        return Promise.reject(ac.signal.aborted ? signal.reason : err)
     }
-
-    //check
-    if (!res.ok) {
-        release(res.body)
-        return Promise.reject(`HTTP ${res.status} ${maskOut(res.statusText)}`)
+    finally {
+        signal?.removeEventListener('abort', onAbort)
     }
-
-    //check, 204、205等成功而沒有本體之回應
-    if (!res.body) {
-        return Promise.reject('video response has no body')
-    }
-
-    //total, Content-Length未必提供, 只收純十進位數字之安全整數, 其餘視為未知之0(中段不觸發funProg, 最後仍補100%)
-    let cl = res.headers.get('content-length')
-    let total = /^\d+$/.test(cl) &amp;&amp; Number.isSafeInteger(Number(cl)) ? Number(cl) : 0
-
-    //讀取串流並計算進度
-    let reader = res.body.getReader()
-    let chunks = []
-    let received = 0
-    let progPre = -1
-    let headChecked = false
-    try {
-        while (true) {
-            let { done, value } = await external(() => reader.read())
-            if (!done) {
-                chunks.push(value)
-                received += value.length
-            }
-
-            //check mp4 head, 避免HTML錯誤頁面或非mp4回應被當mp4寫入; 收到HEAD_LEN即判(不足者收完才判), 不合者不下載其餘
-            if (!headChecked &amp;&amp; (done || received >= HEAD_LEN)) {
-                headChecked = true
-                let head = Buffer.concat(chunks).subarray(0, HEAD_LEN)
-                if (!isMp4Head(head)) {
-                    throw `downloaded but not valid mp4 (first 16 bytes: ${head.toString('hex', 0, 16)})` // eslint-disable-line no-throw-literal
-                }
-            }
-            if (done) {
-                break
-            }
-
-            //funProg, 整數百分比變動才觸發避免高頻
-            if (total > 0) {
-                let prog = Math.min(received / total * 99, 99) //預留1%給最後寫入完成補足; Content-Length小於實際大小者亦不逾99
-                let progInt = Math.floor(prog)
-                if (progInt > progPre) {
-                    progPre = progInt
-                    emitProg(prog, received, total)
-                }
-            }
-        }
-    }
-    catch (err) {
-        release(reader)
-        return Promise.reject(err)
-    }
-
-    //buf
-    let buf = Buffer.concat(chunks)
-
-    //write, 原子寫入: 上層資料夾不存在即遞迴建立(跟進連結), 失敗不留半檔、不動既有之檔; 建夾與寫入之結果一併檢查
-    chkFsResult(fsWriteBufferAtomic(fpw, buf), 'write mp4 fail')
-
-    //funProg, 最終補100%(涵蓋無Content-Length時中段未觸發的情況), 大小為實際位元組數
-    emitProg(100, buf.length, buf.length)
-
-    return 'ok'
 }
 
 
@@ -556,7 +590,7 @@ export default WDwloadReel
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Tue Dec 29 2026 23:50:21 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 02:34:41 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
