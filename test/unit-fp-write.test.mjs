@@ -444,6 +444,28 @@ describe('unit fp/write', function() {
             assert.deepStrictEqual(fs.readdirSync(fp), [])
         })
 
+        it('下載期間fp變為真的連結(junction): 以寫檔失敗reject(err.code為EINVAL), 所指之資料夾不受影響', async function() {
+            const d = sub()
+            const fp = path.join(d, 'late.mp4')
+            const target = path.join(d, 'real')
+            fs.mkdirSync(target)
+            fake = installFakeFetch((u) => {
+                if (u === URL_VIDEO) {
+                    link(target, fp)
+                }
+                return okHandler(u)
+            })
+            const progs = []
+            const err = await rejection(WDwloadReel(PAGE, fp, { funProg: (p) => progs.push(p) }))
+            assert.strictEqual(err.message, MSG_WRITE)
+            assert.strictEqual(err.code, 'EINVAL')
+            assert.ok(!progs.includes(100))
+            assert.strictEqual(fs.lstatSync(fp).isSymbolicLink(), true)
+            fs.rmSync(fp, { force: true })
+            assert.deepStrictEqual(fs.readdirSync(target), [])
+            assert.deepStrictEqual(fs.readdirSync(d), ['real'])
+        })
+
         it('寫到一半即失敗: 既有之檔不被截斷, 不留暫存檔', async function() {
             const d = sub()
             const fp = path.join(d, 'keep.mp4')
@@ -524,10 +546,10 @@ describe('unit fp/write', function() {
 
     describe('fp為指向檔案之連結(R-WRITE-01): 寫至所指之檔(改前經連結寫入之行為)', function() {
         //withLinkStub, 使指定路徑於fs上呈現為指向target之符號連結(本機無建立檔案符號連結之權限時仍可驗路由)
-        const withLinkStub = async (linkPath, target, fn) => {
+        const withLinkStub = async (linkPath, target, fn, toReal = (s) => path.resolve(s)) => {
             const o = { lstatSync: fs.lstatSync, realpathSync: fs.realpathSync }
             fs.lstatSync = (p, ...a) => (p === linkPath ? { isSymbolicLink: () => true } : o.lstatSync(p, ...a))
-            fs.realpathSync = (p, ...a) => (p === linkPath ? path.resolve(target) : o.realpathSync(p, ...a))
+            fs.realpathSync = (p, ...a) => (p === linkPath ? toReal(target) : o.realpathSync(p, ...a))
             try {
                 await fn()
             }
@@ -548,6 +570,85 @@ describe('unit fp/write', function() {
                 assert.strictEqual(await WDwloadReel(PAGE, linkPath), 'ok')
             })
             assert.ok(read(target).equals(mp4))
+            assert.strictEqual(String(read(linkPath)), 'LINK-ITSELF')
+        })
+
+        //以入口時之判定為準: 入口時不是連結者, 其後變成連結即拒絕寫入, 不跟進
+        it('下載期間fp才變成指向檔案之連結(替身): 以寫檔失敗reject(EINVAL), 所指之檔不變, 不回報100', async function() {
+            const d = sub()
+            const fp = path.join(d, 'late.mp4')
+            const target = path.join(d, 'other.txt')
+            fs.writeFileSync(target, 'ORIGINAL')
+            const o = { lstatSync: fs.lstatSync, realpathSync: fs.realpathSync }
+            const progs = []
+            fake = installFakeFetch((u) => {
+                if (u === URL_VIDEO) {
+                    const st = { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false }
+                    fs.lstatSync = (p, ...a) => (p === fp ? st : o.lstatSync(p, ...a))
+                    fs.realpathSync = (p, ...a) => (p === fp ? path.resolve(target) : o.realpathSync(p, ...a))
+                }
+                return okHandler(u)
+            })
+            let err
+            try {
+                err = await rejection(WDwloadReel(PAGE, fp, { funProg: (p) => progs.push(p) }))
+            }
+            finally {
+                Object.assign(fs, o)
+            }
+            assert.strictEqual(err.message, MSG_WRITE)
+            assert.strictEqual(err.code, 'EINVAL')
+            assert.ok(!progs.includes(100))
+            assert.strictEqual(String(read(target)), 'ORIGINAL')
+            assert.deepStrictEqual(fs.readdirSync(d), ['other.txt'])
+        })
+
+        it('入口時為連結, 下載期間改指他檔(替身): 仍寫至入口時所指之檔', async function() {
+            const d = sub()
+            const linkPath = path.join(d, 'link.mp4')
+            const target = path.join(d, 'target.mp4')
+            const other = path.join(d, 'other.txt')
+            fs.writeFileSync(linkPath, 'LINK-ITSELF')
+            fs.writeFileSync(target, 'OLD-CONTENT')
+            fs.writeFileSync(other, 'ORIGINAL')
+            await withLinkStub(linkPath, target, async () => {
+                fake = installFakeFetch((u) => {
+                    if (u === URL_VIDEO) {
+                        const prev = fs.realpathSync
+                        fs.realpathSync = (p, ...a) => (p === linkPath ? path.resolve(other) : prev(p, ...a))
+                    }
+                    return okHandler(u)
+                })
+                assert.strictEqual(await WDwloadReel(PAGE, linkPath), 'ok')
+            })
+            assert.ok(read(target).equals(mp4))
+            assert.strictEqual(String(read(other)), 'ORIGINAL')
+        })
+
+        //連結所指之實際路徑須通過同一檢測, 於任何請求之前拒絕
+        const badReals = [
+            ['以反斜線結尾', (d) => `${path.join(path.resolve(d), 'real.mp4')}\\`, MSG_PATH],
+            ['最末段以點結尾', (d) => path.join(path.resolve(d), 'real.mp4.'), MSG_PATH],
+            ['為資料夾', (d) => path.resolve(d), MSG_KIND],
+        ]
+        for (const [name, getReal, msg] of badReals) {
+            it(`連結之實際路徑${name}(替身): 於請求前即拒, 不寫任何檔`, async function() {
+                const d = sub()
+                const linkPath = path.join(d, 'link.mp4')
+                fs.writeFileSync(linkPath, 'LINK-ITSELF')
+                await withLinkStub(linkPath, getReal(d), () => expectEarly(linkPath, msg), (s) => s)
+                assert.strictEqual(String(read(linkPath)), 'LINK-ITSELF')
+                assert.deepStrictEqual(fs.readdirSync(d), ['link.mp4'])
+            })
+        }
+
+        it('連結之實際路徑取不到(替身: realpath拋EACCES): 於請求前即拒', async function() {
+            const d = sub()
+            const linkPath = path.join(d, 'link.mp4')
+            fs.writeFileSync(linkPath, 'LINK-ITSELF')
+            await withLinkStub(linkPath, '', () => expectEarly(linkPath, MSG_KIND), () => {
+                throw Object.assign(new Error('denied'), { code: 'EACCES' })
+            })
             assert.strictEqual(String(read(linkPath)), 'LINK-ITSELF')
         })
 

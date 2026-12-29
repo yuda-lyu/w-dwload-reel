@@ -40,17 +40,11 @@ describe('api mask query', function() {
         await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
         base = `http://127.0.0.1:${srv.address().port}`
 
-        //fetch替身只改寫位址; 相對網址與帶帳密之網址原樣交給內建fetch(於連線前即拋錯, 用其原生訊息)
+        //fetch替身只改寫位址; 帶帳密之網址原樣交給內建fetch(於連線前即拋錯, 用其原生訊息)
         fetchOriginal = globalThis.fetch
         globalThis.fetch = (u, init) => {
-            let x = null
-            try {
-                x = new URL(String(u))
-            }
-            catch (err) {
-                //相對網址
-            }
-            if (x === null || x.username !== '') {
+            const x = new URL(String(u))
+            if (x.username !== '') {
                 return fetchOriginal(u, init)
             }
             return fetchOriginal(`${base}/${x.host}${x.pathname}${x.search}`, init)
@@ -179,10 +173,10 @@ describe('api mask query', function() {
             assert.strictEqual(err, 'HTTP 403 denied oh%3D***')
         })
 
-        it('片段內之?不屬查詢: 相對網址之片段原樣', async function() {
-            route = routeVideo('/v.mp4#frag?oh=NOTQUERY88', () => {})
+        it('片段內之?不屬查詢: 其後之文字原樣', async function() {
+            route = routeVideo(`https://${HOST_VIDEO}/v.mp4#frag?oh=NOTQUERY88`, (req, res) => deny(res, 403, 'NOTQUERY88'))
             const err = await rejection(WDwloadReel(PAGE, out()))
-            assert.strictEqual(err, 'fetch mp4 fail: Failed to parse URL from /v.mp4#frag?oh=NOTQUERY88')
+            assert.strictEqual(err, 'HTTP 403 denied NOTQUERY88')
         })
 
         it('無查詢參數之網址: 回顯之網址原樣(秘密只有查詢值與cookie)', async function() {
@@ -197,23 +191,15 @@ describe('api mask query', function() {
             assert.strictEqual(err, `HTTP 403 denied /${HOST_VIDEO}/v.mp4?oh=***`)
         })
 
-        it('影片網址為相對網址(內建fetch之訊息帶原網址): 參數值遮為***', async function() {
-            route = routeVideo('/v.mp4?oh=RELSIG000', () => {})
-            const err = await rejection(WDwloadReel(PAGE, out()))
-            assert.strictEqual(err, 'fetch mp4 fail: Failed to parse URL from /v.mp4?oh=***')
-        })
-
-        it('影片網址以?開頭之相對網址: 參數值遮為***', async function() {
-            route = routeVideo('?oh=RELQUERY77', () => {})
-            const err = await rejection(WDwloadReel(PAGE, out()))
-            assert.strictEqual(err, 'fetch mp4 fail: Failed to parse URL from ?oh=***')
-        })
-
-        it('無查詢參數之相對網址: 訊息原樣(只有查詢值與cookie是秘密)', async function() {
-            route = routeVideo('/v.mp4', () => {})
-            const err = await rejection(WDwloadReel(PAGE, out()))
-            assert.strictEqual(err, 'fetch mp4 fail: Failed to parse URL from /v.mp4')
-        })
+        //不是http(s)網址者不採用(R-PARSE-01): 固定訊息, 不向影片主機發請求
+        for (const sd of ['/v.mp4?oh=RELSIG000', '?oh=RELQUERY77', '/v.mp4']) {
+            it(`影片網址為相對網址(${sd.split('=')[0]}): 固定訊息, 不帶網址`, async function() {
+                let n = 0
+                route = routeVideo(sd, () => n++)
+                assert.strictEqual(await rejection(WDwloadReel(PAGE, out())), 'no video url found in page')
+                assert.strictEqual(n, 0)
+            })
+        }
 
         it('值含+與保留字(base64形)之原樣回顯: 遮', async function() {
             route = routeVideo(`https://${HOST_VIDEO}/v.mp4?oh=ab+c/d=ef`, (req, res) => deny(res, 403, req.url))
@@ -233,6 +219,13 @@ describe('api mask query', function() {
             const err = await rejection(WDwloadReel(PAGE, out(), { cookie: COOKIE }))
             assert.strictEqual(err.message, 'HTTP 401 denied *** | ***')
             noLeak(err, ['fake-session-value'])
+        })
+
+        //查詢參數值之true、false、null不遮(見上), cookie之值沒有此例外
+        it('cookie之值為true、null者亦遮', async function() {
+            route = (host, p, req, res) => deny(res, 401, 'true null ok')
+            const err = await rejection(WDwloadReel(PAGE, out(), { cookie: 'a=true; b=null' }))
+            assert.strictEqual(err.message, 'HTTP 401 denied *** *** ok')
         })
 
         it('伺服器回顯去引號之cookie值: 遮', async function() {
@@ -283,15 +276,17 @@ describe('api mask query', function() {
             noLeak(err, ['STUBSIG333'])
         })
 
-        it('轉址回應之本體cancel失敗: 遮蔽', async function() {
+        //取消失敗不影響結果(R-BODY-01), 其錯誤不交出
+        it('轉址回應之本體cancel失敗: 不交出其錯誤, 照常跟隨', async function() {
             const body = new ReadableStream({
                 cancel() {
                     return Promise.reject(new Error(`cancel failed ${URL_PAGE_SIGNED}`))
                 },
             })
-            fake = installFakeFetch(() => new Response(body, { status: 302, headers: { location: PAGE } }))
+            fake = installFakeFetch((u) => (u === URL_PAGE_SIGNED ? new Response(body, { status: 302, headers: { location: PAGE } }) : new Response(null, { status: 404, statusText: 'none' })))
             const err = await rejection(WDwloadReel(URL_PAGE_SIGNED, out()))
-            assert.strictEqual(err.message, `cancel failed ${PAGE}?oh=***`)
+            assert.strictEqual(err.message, 'HTTP 404 none')
+            assert.deepStrictEqual(fake.calls.map((c) => c.url), [URL_PAGE_SIGNED, PAGE])
             noLeak(err, ['STUBSIG333'])
         })
 
