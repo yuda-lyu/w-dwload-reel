@@ -93,6 +93,31 @@ describe('unit video-url', function() {
             await expectNone([forms.sd1(''), forms.sd1(SD)].join(','))
         })
 
+        //各樣式取整個欄位值, 解碼後才判是否為http(s)網址: 值內含https://字樣者不因此有效, 亦不只取其中一段
+        for (const k of Object.keys(forms)) {
+            it(`值為blob網址者無效, 不取其內之https網址: ${forms[k]('...')}`, async function() {
+                await expectNone(forms[k](`blob:${SD}`))
+            })
+            it(`斜線寫為\\/或\\u002F者解碼後有效: ${forms[k]('...')}`, async function() {
+                await expectUrl(forms[k]('https:\\/\\/video.xx.fbcdn.net\\/sd.mp4'), SD)
+                await expectUrl(forms[k]('https:\\u002F\\u002Fvideo.xx.fbcdn.net\\u002Fsd.mp4'), SD)
+            })
+            it(`查詢字串內含另一網址者取整個值: ${forms[k]('...')}`, async function() {
+                await expectUrl(forms[k](`${SD}?u=https://other.example/x`), `${SD}?u=https://other.example/x`)
+            })
+        }
+
+        //"src"為通用之欄位名(指令碼、圖片亦用), 其無效者略過而看下一個
+        for (const [name, bad] of [...invalid, ['相對網址(未跳脫)', '/a.js'], ['data網址', 'data:image/png;base64,AA=='], ['協定相對網址', '//video.xx.fbcdn.net/a.js']]) {
+            it(`"src"之前面者無效(${name}): 取其後第一個有效者`, async function() {
+                await expectUrl([forms.sd4(bad), forms.sd4(SD), forms.sd4('https://video.xx.fbcdn.net/later.mp4')].join(','), SD)
+            })
+        }
+
+        it('"src"全部無效: 固定訊息, 不發影片請求', async function() {
+            await expectNone([forms.sd4(`blob:${SD}`), forms.sd4('/a.js'), forms.sd4('')].join(','))
+        })
+
         it('http網址亦收', async function() {
             await expectUrl(forms.sd1('http://video.xx.fbcdn.net/v.mp4'), 'http://video.xx.fbcdn.net/v.mp4')
         })

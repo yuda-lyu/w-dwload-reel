@@ -141,6 +141,19 @@ describe('unit progress', function() {
             }
         })
 
+        //長度未滿4字元之cookie值與查詢值不取代(README〈網址之憑證〉, 同其他外來錯誤): 否則訊息內之一般文字被遮
+        it('印出之原錯誤: 1至3字元之cookie值與查詢值不遮, 4字元者遮', async function() {
+            const sd = 'https://video.xx.fbcdn.net/v.mp4?a=2&b=xy&c=ui3&d=sig4'
+            const { logs } = await run(video, {
+                cookie: 'p=1; q=ab; r=abc; s=wxyz',
+                funProg: () => {
+                    throw new Error('step 1 of 2: ab, xy, abc, ui3 failed; wxyz sig4')
+                },
+            }, { sd })
+            assert.equal(logs.length, 1)
+            assert.equal(logs[0][1].message, 'step 1 of 2: ab, xy, abc, ui3 failed; *** ***')
+        })
+
         it('呼叫時不帶接收者(this為undefined)', async function() {
             let self = 'not called'
             await run(video, {

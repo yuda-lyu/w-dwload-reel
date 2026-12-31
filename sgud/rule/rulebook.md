@@ -40,7 +40,8 @@
 ### R-PARSE-01 只解析下載所需之欄位
 
 - 要求:自頁面只取影片網址(`sd`、`hd`);標題、縮圖、長度等未使用之欄位不解析,其缺漏或格式不合不得使下載失敗.
-- 影片網址之選法:`PATTERNS_HD`(3 種樣式)依序取第一個有效者,全部無效才依序試 `PATTERNS_SD`(4 種);有效＝解碼後可解析為 `http:` 或 `https:` 之網址.空字串、相對網址、解不開者視為該樣式無效而續試下一個,不得使整體失敗;皆無則 reject `no video url found in page`,不發影片請求.各樣式只看頁面內第一個命中(其後者可能屬頁面內之其他影片).
+- 影片網址之選法:`PATTERNS_HD`(3 種樣式)依序取第一個有效者,全部無效才依序試 `PATTERNS_SD`(4 種);有效＝解碼後可解析為 `http:` 或 `https:` 之網址.空字串、相對網址、解不開者視為該樣式無效而續試下一個,不得使整體失敗;皆無則 reject `no video url found in page`,不發影片請求.各樣式之擷取範圍為整個欄位值,是否為網址一律於解碼後才判,樣式內不得以 `https://` 等字樣篩選(否則 `blob:https://…` 被當成有效、`https:\/\/…` 反而抓不到、查詢字串內含另一網址者只取到後半).
+- 看第幾個命中:各樣式只看頁面內第一個命中(其後者可能屬頁面內之其他影片);例外為 `PATTERNS_SD` 末項之 `"src"`(帶 `g`),此為指令碼、圖片亦用之通用欄位名,依序取第一個有效者.
 - 解碼次序:①整頁之 HTML 實體(`decodeEntities`:只解以分號結尾者,具名與數值皆解,只解一層);②字串跳脫(`unescapeJs`:`\uXXXX`、`\u{…}`、`\xXX`、單字元跳脫;不合法者整個值無效);③去除 tab 與換行(URL 標準).各步只做一次,不重掃已解出之內容.
 - 單一擁有者:`findVideoUrl`(呼叫點 2,HD 與 SD 各一).
 - 測試:`test/unit-unused-fields.test.mjs`、`test/unit-video-url.test.mjs`.
@@ -102,8 +103,8 @@
 - 取值由 wsemi 做;本套件只把各網址之查詢字串改掛虛擬主機(`toQueryUrls`:原字面與解析後各一條),因直接給原網址時整串網址亦被列為秘密.改掛法之不變量:新舊清單比對「改前之清單 ⊆ 現行清單」.
 - 只遮外來值,固定詞彙之 reject 不經遮罩;無可遮且不持有共用連線資源者原物件原樣(身分不變),有可遮者或持有 `http.Agent`、socket、http2 Session、undici 分派器者(wsemi 1.9.116 起,該資源呈 `'[Object]'`)為同類別之副本.
 - `true`／`false`／`null` 之例外只屬查詢參數值;cookie 之值沒有例外(如 `a=true` 之 `true` 亦遮).
-- 外來值出口全集(盤點指令:`git grep -n -E "external\(|maskOut\(|secrets:" -- src`):①頁面請求 `fetch`;②頁面回應之 `res.text()`;③影片請求 `fetch`(訊息併入 `fetch mp4 fail: …`);④影片串流之 `reader.read()`;⑤⑥頁面與影片之 `HTTP <status> <statusText>` 之 `statusText`(狀態碼為本套件自填,不遮);⑦印出之 `funProg` 失敗(`getDiag` 之 `secrets`,R-PROG-01).不遮者:固定詞彙、`downloaded but not valid mp4 (first 16 bytes: …)`(回應本體前 16 位元組之十六進位,非網址)、寫入失敗(固定訊息 `write mp4 fail`).取消本體之失敗不交出(R-BODY-01),不是出口.
-- 測試:`test/api-mask-query.test.mjs`.
+- 外來值出口全集(盤點指令:`git grep -n -E "external\(|maskOut\(|secrets:" -- src`):①頁面請求 `fetch`;②頁面回應之 `res.text()`;③影片請求 `fetch`(訊息併入 `fetch mp4 fail: …`);④影片串流之 `reader.read()`;⑤⑥頁面與影片之 `HTTP <status> <statusText>` 之 `statusText`(狀態碼為本套件自填,不遮);⑦印出之 `funProg` 失敗(`getDiag` 之 `secrets`,R-PROG-01),只給 `reject` 清單:`getDiag` 對細節預設用 `detail` 清單,該清單收 1 至 3 字元之值,訊息內之一般文字會被取代.不遮者:固定詞彙、`downloaded but not valid mp4 (first 16 bytes: …)`(回應本體前 16 位元組之十六進位,非網址)、寫入失敗(固定訊息 `write mp4 fail`).取消本體之失敗不交出(R-BODY-01),不是出口.
+- 測試:`test/api-mask-query.test.mjs`;出口⑦為 `test/unit-progress.test.mjs`(遮蔽與長度下限各一案).
 - 變更紀錄:2026-12-17 由自寫之 `queryValuesOf`(抽查詢值後以 `values` 傳入)改用 `queryValues: 'all'`;查詢值含 `@`、`;` 時 wsemi 另列其片段(多遮),4029 個網址之清單比對無少列.
 
 ### R-WRITE-01 寫檔為原子寫入,結果必檢查
@@ -120,7 +121,8 @@
 
 ## 3. 已知限制
 
-- 同一樣式於頁面內出現多次時只看第一個;第一個無效而其後有效者不採用(R-PARSE-01).
+- 同一樣式於頁面內出現多次時只看第一個;第一個無效而其後有效者不採用(`"src"` 除外,R-PARSE-01).
+- `"src"` 取到之第一個 http(s) 網址可能是指令碼或圖片:頁面沒有其他可用欄位時,該網址會被請求,並以檔首判定拒絕(`downloaded but not valid mp4 …`),而非 `no video url found in page`.
 - 品牌以清單處理(R-MP4-01):清單外之圖片或音訊品牌會被當成不明而收下.
 - `fp` 之檔名規則各平台一律套 Windows 嚴格規則:POSIX 上含 `<>:"|?*`、尾端點或空白、或為保留裝置名之檔名被拒收;連結所指之檔之實際路徑亦同.
 - 原子寫入以新檔取代舊檔:既有檔之權限與 ACL 不保留、硬連結之其他名稱仍為舊內容;POSIX 上唯讀之既有檔亦被取代(Windows 上唯讀檔仍寫入失敗);裝置檔與具名管道不收(事前檢測即拒,R-FP-01).
@@ -141,3 +143,5 @@
 `1.0.93` 之後之版本(wsemi 1.9.128):寫檔失敗之 `err.code` 於下載期間路徑變為資料夾、連結者由 `undefined` 改為 `EISDIR`、`EINVAL`;Windows 上層資料夾之名稱為保留裝置名或以點、空白結尾者由照寫改為於請求之前拒絕(R-FP-01).
 
 `1.0.96` 之後之版本:`funProg` 之失敗不再影響下載,故不能以拋錯中止(R-PROG-01);末次進度固定為實際位元組數,`Content-Length` 只收純十進位(R-PROG-01);下載期間變成連結之 `fp` 由跟進改為拒絕,連結之去處以呼叫時為準,其實際路徑須通過同一檢測(R-WRITE-01、R-FP-01);檔首改依品牌判定且提前(R-MP4-01);影片網址依序取第一個有效者,只有 `hd` 之頁面可下載,原生 `SyntaxError` 與相對網址之 `fetch mp4 fail: …` 改為 `no video url found in page`(R-PARSE-01);204、205 由原生 `TypeError` 改為固定訊息(R-MP4-01);轉址本體取消失敗不再使呼叫失敗(R-BODY-01).詳見 README〈Breaking changes〉.
+
+`1.0.98` 之後之版本:`"src"` 欄改取整個值並於解碼後判定,取第一個有效者(R-PARSE-01);印出之 `funProg` 失敗不遮長度未滿 4 字元之值(R-MASK-01).詳見 README〈Breaking changes〉.

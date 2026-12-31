@@ -28,7 +28,8 @@ const REDIRECT_STATUS = [301, 302, 303, 307, 308]
 const REDIRECT_MAX = 20
 
 
-//PATTERNS_HD、PATTERNS_SD, 頁面內影片網址之樣式, 依序嘗試(帳本R-PARSE-01); 各樣式只取第一個命中, 其後者可能屬頁面內之其他影片
+//PATTERNS_HD、PATTERNS_SD, 頁面內影片網址之樣式, 依序嘗試(帳本R-PARSE-01); 第1組為整個欄位值, 是否為網址於解碼後才判
+//  各樣式只取第一個命中, 其後者可能屬頁面內之其他影片; 帶g者為通用之欄位名(指令碼、圖片亦用), 取第一個有效之命中
 const PATTERNS_HD = [
     /"browser_native_hd_url":"([^"]*)"/,
     /"playable_url_quality_hd":"([^"]*)"/,
@@ -38,7 +39,7 @@ const PATTERNS_SD = [
     /"browser_native_sd_url":"([^"]*)"/,
     /"playable_url":"([^"]*)"/,
     /sd_src\s*:\s*"([^"]*)"/,
-    /(?<="src":")[^"]*(https:\/\/[^"]*)/,
+    /"src":"([^"]*)/g,
 ]
 
 
@@ -173,14 +174,15 @@ const isHttp = (s) => {
 //findVideoUrl, 依序嘗試各樣式, 回第一個解碼後為http(s)網址者(tab與換行依URL標準去除), 皆無則回''
 const findVideoUrl = (data, patterns) => {
     for (let p of patterns) {
-        let m = data.match(p)
-        let v = m === null ? null : unescapeJs(m[1])
-        if (v === null) {
-            continue
-        }
-        v = v.replace(/[\t\r\n]/g, '')
-        if (isHttp(v)) {
-            return v
+        for (let m of p.global ? data.matchAll(p) : [data.match(p)]) {
+            let v = m === null ? null : unescapeJs(m[1])
+            if (v === null) {
+                continue
+            }
+            v = v.replace(/[\t\r\n]/g, '')
+            if (isHttp(v)) {
+                return v
+            }
         }
     }
     return ''
@@ -219,7 +221,8 @@ async function dwloadReel(urlPage, fpw, { funProg, cookie, signal }) {
     let maskOut = (v) => maskDiagErr(v, getSecrets())
 
     //emitProg, 回報進度: funProg拋出任何值或回傳之Promise被拒皆由evEmit攔下, 不影響下載與其後之回報(帳本R-PROG-01); 每次下載只印第1次之失敗, 所附之原錯誤經遮蔽
-    let diag = getDiag({ logDetail: true }, { secrets: getSecrets })
+    //  清單同其他外來錯誤(reject): getDiag預設用之detail清單不設長度下限, 會遮去訊息內之一般文字
+    let diag = getDiag({ logDetail: true }, { secrets: () => getSecrets().reject })
     let told = false
     let funError = (err) => {
         if (!told) {
