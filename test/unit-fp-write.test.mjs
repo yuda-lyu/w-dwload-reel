@@ -584,8 +584,9 @@ describe('unit fp/write', function() {
             fake = installFakeFetch((u) => {
                 if (u === URL_VIDEO) {
                     const st = { isSymbolicLink: () => true, isDirectory: () => false, isFile: () => false }
-                    fs.lstatSync = (p, ...a) => (p === fp ? st : o.lstatSync(p, ...a))
-                    fs.realpathSync = (p, ...a) => (p === fp ? path.resolve(target) : o.realpathSync(p, ...a))
+                    //寫檔時所查看者為呼叫當下定案之絕對路徑
+                    fs.lstatSync = (p, ...a) => (p === path.resolve(fp) ? st : o.lstatSync(p, ...a))
+                    fs.realpathSync = (p, ...a) => (p === path.resolve(fp) ? path.resolve(target) : o.realpathSync(p, ...a))
                 }
                 return okHandler(u)
             })

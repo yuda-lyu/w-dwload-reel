@@ -87,7 +87,7 @@ describe('unit docs', function() {
     for (const [fp, n] of [['README.md', 2], ['g.mjs', 1], ['src/WDwloadReel.mjs', 1]]) {
         it(`範例只用已宣告之選項: ${fp}`, function() {
             const declared = [...readText('src/WDwloadReel.mjs').matchAll(/@param \{[^}]+\} \[opt\.(\w+)=/g)].map((m) => m[1])
-            assert.deepEqual(declared, ['funProg', 'cookie', 'signal'])
+            assert.deepEqual(declared, ['funProg', 'cookie', 'signal', 'debug', 'funLog'])
             const exs = examplesOf(readText(fp))
             assert.equal(exs.length, n)
             for (const keys of exs) {

@@ -181,6 +181,43 @@ describe('unit mp4-head', function() {
             }
         }
 
+        //判定時經Buffer.concat產出者只有前256位元組; 其餘只有寫檔前之全部內容
+        for (const sizes of [[60000, 100, 100], [100, 100, 60000]]) {
+            it(`塊長${sizes.join('、')}: 判定只複製前256位元組`, async function() {
+                const total = sizes.reduce((a, b) => a + b, 0)
+                const src = genFile('isom', [], { total })
+                const org = Buffer.concat
+                const lens = []
+                let o
+                try {
+                    o = await save(() => {
+                        Buffer.concat = (list, length) => {
+                            const r = org.call(Buffer, list, length)
+                            lens.push(r.length)
+                            return r
+                        }
+                        let i = 0
+                        let n = 0
+                        return new Response(new ReadableStream({
+                            pull(c) {
+                                c.enqueue(src.subarray(i, i + sizes[n]))
+                                i += sizes[n++]
+                                if (n === sizes.length) {
+                                    c.close()
+                                }
+                            },
+                        }, { highWaterMark: 0 }), { status: 200 })
+                    })
+                }
+                finally {
+                    Buffer.concat = org
+                }
+                assert.equal(o.r, 'ok')
+                assert.deepEqual(lens, [256, total])
+                assert.ok(o.saved.equals(src))
+            })
+        }
+
         it('分成小塊之有效mp4: 全部收完, 內容完整', async function() {
             const src = genFile('zzzz', ['iso4'], { total: 700 })
             const o = await feed([3, 5, 6, 200, 400, 86], src)

@@ -26,7 +26,7 @@ A download tool for fb reel.
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WDwloadReel | url, fp, [opt], [opt.funProg], [opt.cookie], [opt.signal] | 下載Facebook Reel為mp4檔案至本機指定位置 |
+| WDwloadReel | url, fp, [opt], [opt.funProg], [opt.cookie], [opt.signal], [opt.debug], [opt.funLog] | 下載Facebook Reel為mp4檔案至本機指定位置 |
 
 <!-- wpt:api:end -->
 
@@ -86,7 +86,7 @@ test()
 
 前置條件:可連網至 Facebook,且該 Reel 看得到(須登入者另給 cookie).
 
-存檔路徑 `fp`:上層資料夾不存在會自動建立,以原子寫入就位.以下分兩類:
+存檔路徑 `fp`:上層資料夾不存在會自動建立,以原子寫入就位.相對路徑依呼叫當下之工作目錄,下載期間切換工作目錄不影響寫到哪裡.以下分兩類:
 
 | 何時失敗 | 情形 | reject 值 |
 |---|---|---|
@@ -109,7 +109,7 @@ test()
 
 進度回呼 `opt.funProg(prog, nn, na)`:中段之 `prog` 為已下載量/總量 × 99(至多 99),寫入成功後固定以 `(100, 實際位元組數, 實際位元組數)` 回報.回應沒有 `Content-Length`,或其值不是純十進位數字者,只有最後一次.`funProg` 只供觀察,不影響下載:其拋錯或回傳之 Promise 被拒時,下載與其後之回報照常,成功時仍 resolve `'ok'`;每次下載只以 `console.log` 印出第 1 次之失敗(固定訊息,附遮蔽後之原錯誤).因此不能以拋錯中止下載,取消請用 `opt.signal`.
 
-取消下載 `opt.signal`(`AbortSignal`):寫檔之前中止即取消,停止請求並釋放連線、不再回報進度、不寫檔且既有之檔不變,reject 值為 `signal.reason`(原值;`abort()` 未給者為名稱 `AbortError` 之錯誤).呼叫時已中止者不發任何請求;寫檔之後才中止者不影響結果.同一 signal 可供多次下載共用.給了而非 `AbortSignal` 者於任何請求之前 reject `invalid opt.signal: must be an AbortSignal`.
+取消下載 `opt.signal`(`AbortSignal`):寫檔之前中止即取消,停止請求並釋放連線、不再回報進度、不寫檔且既有之檔不變,reject 值為 `signal.reason`(原值;`abort()` 未給者為名稱 `AbortError` 之錯誤).呼叫時已中止者不發任何請求;寫檔之後才中止者不影響結果.同一 signal 上較早註冊之監聽若以 `stopImmediatePropagation` 攔下 `abort` 事件,本套件改於下一次收到資料時察覺(至遲於寫檔前),其結果相同;惟伺服器遲遲不回應時,要等到它回應才結束.同一 signal 可供多次下載共用.給了而非 `AbortSignal` 者於任何請求之前 reject `invalid opt.signal: must be an AbortSignal`.
 
 ```js
 let ac = new AbortController()
@@ -148,6 +148,12 @@ test()
 ```
 
 ## Breaking changes
+Applies to releases after `1.0.99`.
+
+* **A relative `fp` is resolved against the working directory at the time of the call**, so `process.chdir` during the download no longer changes where the video is written (before: the working directory at the time of writing, after the whole download). The return value and error messages are unchanged.
+* **An abort whose event was intercepted now cancels the download.** If an earlier listener on your `signal` called `stopImmediatePropagation`, the download notices the abort when it next receives data (at the latest before writing) and rejects with `signal.reason` (before: it finished and wrote the file).
+* **An unknown HTML entity name that starts with a legacy one is kept as written** when the video URL is decoded: `&notarealentity;`, `&copyx;` and `&ampx;` stay as they are (before: they became `¬arealentity;`, `©x;` and `&x;`).
+
 Applies to releases after `1.0.98`.
 
 * **The last pattern for the SD URL (a field named `"src"`) takes the whole value of the field**, decoded, like the other patterns: a URL written with escaped slashes (`https:\/\/…`) is found, a URL that contains another URL in its query string is used in full, and a value such as `blob:https://…` is not an `http` or `https` URL and is skipped. The first `"src"` in the page whose value is an `http` or `https` URL is used. Scripts and images also use this name, so a page without a video URL can end with `downloaded but not valid mp4 (first 16 bytes: …)` as well as with `no video url found in page`. If you match one of these strings, match both.

@@ -168,6 +168,9 @@ describe('unit video-url', function() {
             //不以分號結尾者不是實體: 網址之參數名恰為實體名時不得改寫
             ['參數名恰為實體名(&copy=、&lt=、&not_x=)原樣', `${SD}?a=1&copy=2&lt=3&not_x=4`, `${SD}?a=1&copy=2&lt=3&not_x=4`],
             ['沒有此名之實體原樣', `${SD}?a=1&nosuch;b=2`, `${SD}?a=1&nosuch;b=2`],
+            //開頭恰為舊式名稱(可省分號者)之未知名稱, 整個原樣, 不只解其前段
+            ['開頭恰為舊式名稱之未知名稱原樣', `${SD}?a=1&notarealentity;&copyx;&ampx;&ltx;`, `${SD}?a=1&notarealentity;&copyx;&ampx;&ltx;`],
+            ['解為分號之參照(&semi;、&#59;、&#x3B;)照常解開', `${SD}?a=1&semi;&#59;&#x3B;`, `${SD}?a=1;;;`],
         ]
         for (const [name, raw, url] of cases) {
             it(name, async function() {

@@ -13,6 +13,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 import getDiag from 'wsemi/src/getDiag.mjs'
 import getDiagSecrets from 'wsemi/src/getDiagSecrets.mjs'
 import maskDiagErr from 'wsemi/src/maskDiagErr.mjs'
+import toAbsPath from './toAbsPath.mjs'
 
 
 //DOMAINS_PAGE, url與轉址目標允許之網域(含子網域)
@@ -139,7 +140,11 @@ const release = (body) => {
 
 
 //decodeEntities, 解開頁面之HTML實體: 只解以分號結尾者(網址之'&copy=1'等不是實體), 逐一解而不重掃, 故'&amp;#x26;'只解一層
-const decodeEntities = (s) => s.replace(/&(?:#\d+|#[xX][\da-fA-F]+|[a-zA-Z][\da-zA-Z]*);/g, (m) => htmlDecode(m))
+//  開頭恰為舊式名稱(可省分號者)之未知名稱, htmlDecode只解其前段而留下其餘與分號(如'&notarealentity;'解為'¬arealentity;'): 整個原樣保留
+const decodeEntities = (s) => s.replace(/&(?:#\d+|#[xX][\da-fA-F]+|[a-zA-Z][\da-zA-Z]*);/g, (m) => {
+    let d = htmlDecode(m)
+    return d === ';' || !d.endsWith(';') ? d : m
+})
 
 
 //unescapeJs, 解開JS字串內容之跳脫; 含不合法者(位數不足之\x與\u、逾上限之碼位、數字跳脫、結尾之反斜線)回null
@@ -210,7 +215,7 @@ const isMp4Head = (buf) => {
 
 
 //dwloadReel, 下載本體: 輸入皆已檢測; signal中止後之失敗值由呼叫端換為其reason
-async function dwloadReel(urlPage, fpw, { funProg, cookie, signal }) {
+async function dwloadReel(urlPage, fpw, { funProg, cookie, signal, syncAbort }) {
 
     //sentUrls, 本次請求過之網址(各跳頁面網址與影片網址); 外來錯誤值交出前以其全部查詢參數值與cookie為秘密遮蔽(帳本R-MASK-01)
     let sentUrls = []
@@ -237,13 +242,20 @@ async function dwloadReel(urlPage, fpw, { funProg, cookie, signal }) {
     let emitProg = (...args) => evEmit(ev, 'prog', args, { funError })
 
     //external, 執行外來操作(請求、讀取回應), 失敗者以遮蔽後之值拋出(無可遮且不持有共用連線資源者為原物件)
+    //  每次操作結束(收到資料或失敗)即查看使用端之signal, 已中止者以中止收場(內容已全數到達者, 中止後仍會讀到結束而不拋錯: 於此停下, 不寫檔)
+    //  寫檔前最後一次操作為讀到結束, 其後至寫檔之間沒有等待亦不呼叫使用端之函數
     let external = async (fn) => {
+        let r
         try {
-            return await fn()
+            r = await fn()
         }
         catch (err) {
+            syncAbort()
             throw maskOut(err)
         }
+        syncAbort()
+        signal.throwIfAborted()
+        return r
     }
 
     //fetchPage, 逐跳自行跟隨轉址(redirect:'manual'): 每跳之目標皆經toPageUrl檢核, cookie只附於DOMAINS_COOKIE之請求
@@ -371,7 +383,6 @@ async function dwloadReel(urlPage, fpw, { funProg, cookie, signal }) {
     try {
         while (true) {
             let { done, value } = await external(() => reader.read())
-            signal.throwIfAborted() //內容已全數到達者, 中止後仍會讀到結束而不拋錯: 於此停下, 不寫檔
             if (!done) {
                 chunks.push(value)
                 received += value.length
@@ -380,7 +391,7 @@ async function dwloadReel(urlPage, fpw, { funProg, cookie, signal }) {
             //check mp4 head, 避免HTML錯誤頁面或非mp4回應被當mp4寫入; 收到HEAD_LEN即判(不足者收完才判), 不合者不下載其餘
             if (!headChecked && (done || received >= HEAD_LEN)) {
                 headChecked = true
-                let head = Buffer.concat(chunks).subarray(0, HEAD_LEN)
+                let head = Buffer.concat(chunks, Math.min(received, HEAD_LEN)) //只複製所需之前段(首塊可能很大)
                 if (!isMp4Head(head)) {
                     throw `downloaded but not valid mp4 (first 16 bytes: ${head.toString('hex', 0, 16)})` // eslint-disable-line no-throw-literal
                 }
@@ -426,11 +437,13 @@ async function dwloadReel(urlPage, fpw, { funProg, cookie, signal }) {
  * 頁面請求自行逐跳跟隨轉址(至多20次)，每一跳之目標皆須通過url之檢核，不合即reject且不向其發請求。
  *
  * @param {String} url 輸入Facebook Reel網址字串，須為https、主機為facebook.com或fb.watch(含子網域)且不帶帳號密碼；不合即reject，不發任何請求
- * @param {String} fp 輸入儲存video(*.mp4)檔案路徑字串。請求前檢測(同wsemi fsChkFileTarget)：須非空白、不含NUL、不以分隔字元結尾、最末段為合法之單一檔名〔各平台一律套Windows之規則〕且不超過255(Windows以UTF-16碼元計，其他平台以UTF-8位元組計)；既存者須為一般檔(資料夾、指向資料夾之連結、懸空連結、連結循環、FIFO、裝置檔皆拒)；呼叫時為指向既存檔之連結者寫至其所指之檔，該檔之實際路徑亦須通過同一檢測；不存在者其最近之既存上層須為資料夾(上層為檔案〔含間接〕、懸空連結或連結循環者拒)；讀不到狀態者(權限不足、被系統占用等)亦拒；Windows上各段資料夾之名稱為保留裝置名或以點、空白結尾者亦拒。不合即reject固定訊息，不發任何請求。上層資料夾不存在者自動建立(指向資料夾之junction、連結照常寫入)。上層各段之名稱非法或過長、無寫入權限、唯讀或被占用之目標、磁碟滿等只能於寫入時得知
+ * @param {String} fp 輸入儲存video(*.mp4)檔案路徑字串。請求前檢測(同wsemi fsChkFileTarget)：須非空白、不含NUL、不以分隔字元結尾、最末段為合法之單一檔名〔各平台一律套Windows之規則〕且不超過255(Windows以UTF-16碼元計，其他平台以UTF-8位元組計)；既存者須為一般檔(資料夾、指向資料夾之連結、懸空連結、連結循環、FIFO、裝置檔皆拒)；相對路徑依呼叫當下之工作目錄，下載期間切換工作目錄不影響寫到何處。呼叫時為指向既存檔之連結者寫至其所指之檔，該檔之實際路徑亦須通過同一檢測；不存在者其最近之既存上層須為資料夾(上層為檔案〔含間接〕、懸空連結或連結循環者拒)；讀不到狀態者(權限不足、被系統占用等)亦拒；Windows上各段資料夾之名稱為保留裝置名或以點、空白結尾者亦拒。不合即reject固定訊息，不發任何請求。上層資料夾不存在者自動建立(指向資料夾之junction、連結照常寫入)。上層各段之名稱非法或過長、無寫入權限、唯讀或被占用之目標、磁碟滿等只能於寫入時得知
  * @param {Object} [opt={}] 輸入設定物件，預設{}；undefined、null視為未給，其餘須為一般物件
  * @param {Function} [opt.funProg=null] 輸入回傳進度函數，傳入參數為prog代表進度百分比(0~100)、nn代表當前已下載bytes、na代表全部須下載bytes，Content-Length非純十進位數字或未提供者只於完成時回報一次，寫入成功後固定以(100, 實際bytes, 實際bytes)回報。不影響下載：拋錯或回傳之Promise被拒時，下載與其後之回報照常，每次下載只以console.log印出第1次之失敗(固定訊息，附遮蔽後之原錯誤)，故不能以拋錯中止下載(取消用opt.signal)，預設null
  * @param {String} [opt.cookie=null] 輸入呼叫端自己的cookie標頭字串(非空且只含可印出之ASCII字元)，只附於主機為facebook.com(含子網域)之頁面請求，不送往fb.watch、影片下載網址或其他網域；未給(undefined、null)不送任何cookie，給了而無效即reject，預設null
- * @param {AbortSignal} [opt.signal=null] 輸入取消下載用之AbortSignal。寫檔之前中止即取消：停止請求並釋放連線、不再回報進度、不寫檔且既有之檔不變，reject值為signal.reason(原值，abort()未給者為名稱'AbortError'之DOMException)；呼叫時已中止者不發任何請求。寫檔之後(含最後一次進度回報內)才中止者不影響結果。落定後不在signal上留監聽，可供多次下載共用。給了而非AbortSignal即reject 'invalid opt.signal: must be an AbortSignal'，預設null
+ * @param {AbortSignal} [opt.signal=null] 輸入取消下載用之AbortSignal。寫檔之前中止即取消：停止請求並釋放連線、不再回報進度、不寫檔且既有之檔不變，reject值為signal.reason(原值，abort()未給者為名稱'AbortError'之DOMException)；呼叫時已中止者不發任何請求。寫檔之後(含最後一次進度回報內)才中止者不影響結果。abort事件被較早加在signal上之監聽器以stopImmediatePropagation攔下者，於下一次收到資料後(至遲寫檔前)察覺，同樣取消。落定後不在signal上留監聽，可供多次下載共用。給了而非AbortSignal即reject 'invalid opt.signal: must be an AbortSignal'，預設null
+ * @param {Boolean} [opt.debug=false] 輸入是否於opt.funProg無效(非函數或讀取拋錯)而改用預設時輸出警告，須為true才生效，警告不含傳入之值，同一行程只警告一次，預設false
+ * @param {Function} [opt.funLog=null] 輸入警告輸出函數，格式為(msg, { fn, reason, key })=>{}，僅opt.debug為true時有用，未給則用console.warn，預設null
  * @returns {Promise} 回傳Promise，resolve回傳'ok'，reject回傳錯誤訊息，由opt.signal取消者為其reason。請求過之網址之查詢參數值與opt.cookie(長度4以上者)於外來錯誤值中以***取代(持有agent、socket等共用連線資源之錯誤值回副本，該資源為'[Object]')。影片以原子寫入就位(同資料夾暫存檔再改名)，寫檔失敗時reject Error('write mp4 fail')(錯誤碼在code：系統錯誤碼，下載期間fp變為資料夾者為'EISDIR'、變為連結者為'EINVAL')，目標檔不會被寫成半檔、既有之檔不變
  * @example
  * import fs from 'fs'
@@ -488,6 +501,9 @@ async function WDwloadReel(url, fp, opt = {}) {
         return Promise.reject(msgFp)
     }
 
+    //fpw, 寫出位置於呼叫當下定案(相對路徑依此時之工作目錄), 下載期間切換工作目錄者不影響
+    fpw = toAbsPath(fpw)
+
     //rd
     let rd = getOptReader('w-dwload-reel', opt)
 
@@ -518,9 +534,15 @@ async function WDwloadReel(url, fp, opt = {}) {
     //ac, 本次下載自己之中止器, 隨signal中止; signal不直接交給fetch(請求結束後仍會在其上留監聽), 落定即移除本處之監聽
     let ac = new AbortController()
     let onAbort = () => ac.abort()
+    //syncAbort, abort事件可被較早之監聽器攔下(stopImmediatePropagation)而不呼叫onAbort: 另於每次收到資料後、寫檔前查看signal
+    let syncAbort = () => {
+        if (signal?.aborted) {
+            ac.abort()
+        }
+    }
     signal?.addEventListener('abort', onAbort)
     try {
-        return await dwloadReel(urlPage, fpw, { funProg, cookie, signal: ac.signal })
+        return await dwloadReel(urlPage, fpw, { funProg, cookie, signal: ac.signal, syncAbort })
     }
     catch (err) {
         return Promise.reject(ac.signal.aborted ? signal.reason : err)

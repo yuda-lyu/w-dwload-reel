@@ -42,7 +42,7 @@
 - 要求:自頁面只取影片網址(`sd`、`hd`);標題、縮圖、長度等未使用之欄位不解析,其缺漏或格式不合不得使下載失敗.
 - 影片網址之選法:`PATTERNS_HD`(3 種樣式)依序取第一個有效者,全部無效才依序試 `PATTERNS_SD`(4 種);有效＝解碼後可解析為 `http:` 或 `https:` 之網址.空字串、相對網址、解不開者視為該樣式無效而續試下一個,不得使整體失敗;皆無則 reject `no video url found in page`,不發影片請求.各樣式之擷取範圍為整個欄位值,是否為網址一律於解碼後才判,樣式內不得以 `https://` 等字樣篩選(否則 `blob:https://…` 被當成有效、`https:\/\/…` 反而抓不到、查詢字串內含另一網址者只取到後半).
 - 看第幾個命中:各樣式只看頁面內第一個命中(其後者可能屬頁面內之其他影片);例外為 `PATTERNS_SD` 末項之 `"src"`(帶 `g`),此為指令碼、圖片亦用之通用欄位名,依序取第一個有效者.
-- 解碼次序:①整頁之 HTML 實體(`decodeEntities`:只解以分號結尾者,具名與數值皆解,只解一層);②字串跳脫(`unescapeJs`:`\uXXXX`、`\u{…}`、`\xXX`、單字元跳脫;不合法者整個值無效);③去除 tab 與換行(URL 標準).各步只做一次,不重掃已解出之內容.
+- 解碼次序:①整頁之 HTML 實體(`decodeEntities`:只解以分號結尾者,具名與數值皆解,只解一層;wsemi `htmlDecode` 對未知之名稱若開頭恰為舊式名稱(`&notarealentity;`、`&copyx;`、`&ampx;`)會只解開頭,本套件以「解出之值以分號結尾而非正是 `;`」認出並原樣保留,`&semi;` 與數值參照照常);②字串跳脫(`unescapeJs`:`\uXXXX`、`\u{…}`、`\xXX`、單字元跳脫;不合法者整個值無效);③去除 tab 與換行(URL 標準).各步只做一次,不重掃已解出之內容.
 - 單一擁有者:`findVideoUrl`(呼叫點 2,HD 與 SD 各一).
 - 測試:`test/unit-unused-fields.test.mjs`、`test/unit-video-url.test.mjs`.
 
@@ -56,13 +56,14 @@
 ### R-ABORT-01 取消下載
 
 - 要求:`opt.signal`(`AbortSignal`)於寫檔之前中止即取消:停止請求並釋放連線、不再回報、不寫檔、既有之檔不變,reject 值恰為 `signal.reason`(不包裝、不遮蔽).呼叫時已中止者不發任何請求、不建資料夾;寫檔之後才中止者不影響結果.給了而非 `AbortSignal`(含讀取即拋錯)reject `invalid opt.signal: must be an AbortSignal`,先於任何請求;`undefined`、`null` 視為未給.介面同 w-dwload-file 之同名選項.
+- 事件被攔下:使用端 `signal` 上較早之監聽以 `stopImmediatePropagation` 攔下 `abort` 者,本套件之監聽不會被呼叫;另以 `syncAbort`(查 `signal.aborted` 而中止 `ac`)於每次外來操作結束(收到資料或失敗)時查看,之後 `signal.throwIfAborted()`.故至遲於寫檔前生效;寫檔前最後一次操作為讀到結束,其後至寫檔之間沒有等待亦不呼叫使用端函數.`signal` 之讀取時點僅加上「每次收到資料後、寫檔前」.
 - 作法:`WDwloadReel` 另建本次之中止器 `ac` 交給 `dwloadReel`,落定即移除 `signal` 上之監聽.不把 `signal` 直接交給 `fetch`:請求結束後仍會在其上留監聽.失敗值換成 `signal.reason` 只在 `WDwloadReel` 一處.
-- 站點全集:`git grep -n "signal" -- src`:請求 2 處(頁面、影片)皆帶 `signal`;讀取影片內容後 1 處 `throwIfAborted`(內容已全數到達而串流已結束者,中止不使讀取拋錯).新增請求或等待時須一併帶入.
-- 測試:`test/api-signal.test.mjs`.
+- 站點全集:`git grep -n -E "signal|syncAbort|external\(" -- src`:請求 2 處(頁面、影片)皆帶 `signal`;外來操作一律經 `external`(4 處:頁面請求、`res.text()`、影片請求、`reader.read()`),`external` 內 `syncAbort()` 2 處(成功與失敗)、`throwIfAborted` 1 處.新增請求或等待時須經 `external` 或一併帶入.
+- 測試:`test/api-signal.test.mjs`、`test/unit-abort-intercept.test.mjs`(事件被攔下之各時點).
 
 ### R-MP4-01 檔首判定
 
-- 要求:收到前 `HEAD_LEN`(256)位元組即判定(不足者收完才判),不合者停止下載、不寫檔,reject `downloaded but not valid mp4 (first 16 bytes: …)`.第 5 至 8 位元組須逐位元組等於 `ftyp`(以 `latin1` 比對,不得用會丟最高位元之 `ascii`),且主品牌完整(至少 12 位元組).
+- 要求:收到前 `HEAD_LEN`(256)位元組即判定(不足者收完才判),判定只複製所需之前 256 位元組(`Buffer.concat(chunks, Math.min(received, HEAD_LEN))`),不合者停止下載、不寫檔,reject `downloaded but not valid mp4 (first 16 bytes: …)`.第 5 至 8 位元組須逐位元組等於 `ftyp`(以 `latin1` 比對,不得用會丟最高位元之 `ascii`),且主品牌完整(至少 12 位元組).
 - 品牌:主品牌屬 `BRANDS_OTHER`(圖片與圖片序列、JPEG 2000 系、純音訊)者拒,不看相容品牌;主品牌屬 `BRANDS_VIDEO` 者收;主品牌不明者,相容品牌含影片類即收,只含非影片類即拒,兩者皆無(全部不明)則收.相容品牌只讀至該 box 之長度為止,次版本之 4 位元組不是品牌.
 - 理由:把真的影片判為無效會使下載無法使用,故不明者收;新增品牌時依此方向判斷,影片類漏列不致拒收,非影片類漏列則會放行.
 - 成功而沒有本體之回應(204、205)reject `video response has no body`,不得成為原生錯誤.
@@ -97,10 +98,18 @@
 - 測試:`test/unit-fp-write.test.mjs`〈fp事前檢測〉、〈fp為指向檔案之連結〉.
 - 變更紀錄:2026-12-17 由自寫之 `chkFpPlace` 改用 wsemi `fsChkFileTarget`(wsemi 1.9.116);新增拒收過長檔名與取不到狀態者,無放寬(149 個情境對拍).
 
+### R-FP-02 `fp` 於呼叫當下定案
+
+- 要求:相對之 `fp` 依呼叫當下之工作目錄,下載期間切換工作目錄不影響寫到哪裡;回傳值與錯誤訊息不變(仍用使用端所給之字串).
+- 作法:`getWriteTarget` 檢測之後、任何等待之前以 `toAbsPath` 轉為絕對路徑,其後寫入只用該值.先檢測再轉(`path.resolve('')` 即工作目錄,且會消去尾端分隔字元).posix 上只接工作目錄、不以字面化簡 `..`;Windows 上完整路徑與以分隔字元結尾者原樣,其餘 `path.resolve`(與系統之字面解析同).連結者之寫入目標另經 `realpath`(R-FP-01),本即絕對.
+- 同型之站點:`g.mjs` 為範例;本套件之公開函數只有 `WDwloadReel`,路徑參數只有 `fp`.
+- 盤點:`git grep -n -E "toAbsPath\(|getWriteTarget\(|process\.cwd" -- src`(判準:`toAbsPath(` 定義 1 處、使用 1 處,位於 `getWriteTarget` 呼叫之後、第一個 `await` 之前).
+- 測試:`test/unit-cwd.test.mjs`(子行程於呼叫後立即切換工作目錄)、`test/unit-abspath.test.mjs`(`toAbsPath` 之轉換).
+
 ### R-MASK-01 外來錯誤值不得帶出請求網址之查詢參數值與 cookie
 
 - 要求:本次呼叫請求過之網址(各跳頁面網址、影片網址)之全部查詢參數值(原字面與解析後字面;無 `=` 者整段即值;`+` 另取空白形;值為 `true`／`false`／`null` 不列)與 `opt.cookie`(整串與各組值)列為秘密,經 wsemi `getDiagSecrets({ urls, values }, { queryValues: 'all' })` → `maskDiagErr` 遮蔽.依 wsemi 之對外錯誤清單規則,長度未滿 4 字元者不取代.
-- 取值由 wsemi 做;本套件只把各網址之查詢字串改掛虛擬主機(`toQueryUrls`:原字面與解析後各一條),因直接給原網址時整串網址亦被列為秘密.改掛法之不變量:新舊清單比對「改前之清單 ⊆ 現行清單」.
+- 取值由 wsemi 做;本套件只把各網址之查詢字串改掛虛擬主機(`toQueryUrls`:原字面與解析後各一條),因直接給原網址時整串網址亦被列為秘密.改掛法之不變量:新舊清單比對「改前之清單 ⊆ 現行清單」.wsemi 1.9.135 起有 `keepHttpHost: true`(給原網址而主機不列秘密);以含帳密、片段內查詢、編碼值之網址比對,改用後少列者只有改掛所產生之虛擬主機字串(`query.invalid`),無真實秘密,惟依「清單不得少任何一項」之判準保留自寫.
 - 只遮外來值,固定詞彙之 reject 不經遮罩;無可遮且不持有共用連線資源者原物件原樣(身分不變),有可遮者或持有 `http.Agent`、socket、http2 Session、undici 分派器者(wsemi 1.9.116 起,該資源呈 `'[Object]'`)為同類別之副本.
 - `true`／`false`／`null` 之例外只屬查詢參數值;cookie 之值沒有例外(如 `a=true` 之 `true` 亦遮).
 - 外來值出口全集(盤點指令:`git grep -n -E "external\(|maskOut\(|secrets:" -- src`):①頁面請求 `fetch`;②頁面回應之 `res.text()`;③影片請求 `fetch`(訊息併入 `fetch mp4 fail: …`);④影片串流之 `reader.read()`;⑤⑥頁面與影片之 `HTTP <status> <statusText>` 之 `statusText`(狀態碼為本套件自填,不遮);⑦印出之 `funProg` 失敗(`getDiag` 之 `secrets`,R-PROG-01),只給 `reject` 清單:`getDiag` 對細節預設用 `detail` 清單,該清單收 1 至 3 字元之值,訊息內之一般文字會被取代.不遮者:固定詞彙、`downloaded but not valid mp4 (first 16 bytes: …)`(回應本體前 16 位元組之十六進位,非網址)、寫入失敗(固定訊息 `write mp4 fail`).取消本體之失敗不交出(R-BODY-01),不是出口.
@@ -145,3 +154,5 @@
 `1.0.96` 之後之版本:`funProg` 之失敗不再影響下載,故不能以拋錯中止(R-PROG-01);末次進度固定為實際位元組數,`Content-Length` 只收純十進位(R-PROG-01);下載期間變成連結之 `fp` 由跟進改為拒絕,連結之去處以呼叫時為準,其實際路徑須通過同一檢測(R-WRITE-01、R-FP-01);檔首改依品牌判定且提前(R-MP4-01);影片網址依序取第一個有效者,只有 `hd` 之頁面可下載,原生 `SyntaxError` 與相對網址之 `fetch mp4 fail: …` 改為 `no video url found in page`(R-PARSE-01);204、205 由原生 `TypeError` 改為固定訊息(R-MP4-01);轉址本體取消失敗不再使呼叫失敗(R-BODY-01).詳見 README〈Breaking changes〉.
 
 `1.0.98` 之後之版本:`"src"` 欄改取整個值並於解碼後判定,取第一個有效者(R-PARSE-01);印出之 `funProg` 失敗不遮長度未滿 4 字元之值(R-MASK-01).詳見 README〈Breaking changes〉.
+
+`1.0.99` 之後之版本:相對之 `fp` 依呼叫當下之工作目錄(R-FP-02);事件被攔下之中止由照常完成改為取消(R-ABORT-01);開頭為舊式名稱之未知實體原樣保留(R-PARSE-01).詳見 README〈Breaking changes〉.

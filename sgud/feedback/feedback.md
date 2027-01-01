@@ -19,3 +19,8 @@
 | 2026-12-29 | 自有套件 | wsemi `fsWriteBufferAtomic`、`fsChkFileTarget` | #13 承接 2026-12-16 之 wsemi `fsWriteBufferAtomic` 列:呼叫端自行解析連結時,除解析外還須①只於入口解析一次(寫入時再解析會跟進下載期間才出現之連結)②對實際路徑再檢一次.建議 `fsChkFileTarget` 提供回傳可寫入之實際路徑之形式(檢測與解析一次完成),呼叫端直接把它交給原子寫入 | `src/WDwloadReel.mjs` 之 `getWriteTarget`;`test/unit-fp-write.test.mjs`〈fp為指向檔案之連結〉 |
 | 2026-12-29 | 自有套件 | wsemi | #14 自網頁內嵌之指令碼取字串值時,須解開 JS 字串跳脫(`\xXX`、`\'`、`\u{…}` 等非 JSON 之寫法),`JSON.parse` 會拋錯,而 json5 不在執行期相依內.建議提供「解開 JS 字串內容、不合法回失敗值」之函數 | `src/WDwloadReel.mjs` 之 `unescapeJs`;`test/unit-video-url.test.mjs`〈字串跳脫與控制字元〉 |
 | 2026-12-30 | 自有套件 | w-dwload-reel(本套件) | #15 承接 #12:`opt.signal` 已加,介面與 w-dwload-file 相同(reject `signal.reason`);w-dwload-dlp 待 wsemi `execProcess` 提供 `opt.signal` 後比照 | `sgud/rule/rulebook.md` R-ABORT-01;`test/api-signal.test.mjs` |
+| 2027-01-01 | 自有套件 | wsemi(新增公開函數) | #16 「相對路徑於呼叫當下定案」(posix 只接工作目錄不化簡 `..`、完整路徑與尾端分隔字元者原樣)於 w-image-proc 與本套件各有一份同文之 `toAbsPath`;wsemi 內部已有同義之 `_fsPathAbs` 而未公開,建議公開 | `src/toAbsPath.mjs` |
+| 2027-01-01 | 自有套件 | wsemi `htmlDecode` | #17 未知名稱開頭恰為舊式名稱者只解開頭(符合 HTML 文字模式,但解析屬性值或指令碼內字串時非所要);建議提供只解完整具名參照之選項,使呼叫端免包一層 | `src/WDwloadReel.mjs` 之 `decodeEntities` |
+| 2027-01-01 | 處置 | #16 | 已採:wsemi 下一版公開 `fsGetAbsPath(fp, opt)`,安裝後改用並移除自寫之 `toAbsPath` | `src/toAbsPath.mjs` |
+| 2027-01-01 | 處置 | #17 | 已採:列入 wsemi `htmlDecode` 之選項擴充(只解以分號結尾之完整名稱),有了之後改用 | `src/WDwloadReel.mjs` 之 `decodeEntities` |
+| 2027-01-01 | 處置 | 網址秘密之取法 | `toQueryUrls` 維持自寫:改用 wsemi `keepHttpHost` 之清單較短,依本套件之準則不換;中止於請求或讀取失敗時亦查看 `signal`,維持 | `sgud/rule/rulebook.md` R-MASK-01、R-ABORT-01 |
